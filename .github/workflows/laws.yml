@@ -1,0 +1,56 @@
+name: Package laws
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  HIRSEL_JOBS: '2'
+
+jobs:
+  released-toolchain:
+    uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
+
+  laws:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: package-source
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: package-source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: hirsel-lang/hirsel
+          ref: ba9dbc712371e9801fcdc44f8a6e97bb44d06f6f
+          path: toolchain-source
+          persist-credentials: false
+      - name: Build the pinned toolchain
+        working-directory: toolchain-source
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap lld zstd
+          rustup toolchain install --no-self-update
+          cargo fetch --locked
+          python3 tools/buck2/prepare.py --local
+          archive=$(.buck2/bin/buck2 build -j4 //:hirsel-toolchain-base --show-full-simple-output)
+          test -f "$archive"
+          prefix="$RUNNER_TEMP/hirsel"
+          mkdir -p "$prefix"
+          tar -m -C "$prefix" -xf "$archive"
+          printf '%s\n' "$prefix" >> "$GITHUB_PATH"
+      - name: Check and pack the package
+        run: |
+          hirsel fmt --check .
+          hirsel check . --frozen
+          hirsel audit . --frozen
+          hirsel pack . --frozen --output "$RUNNER_TEMP/aws_sigv4.hpkg"
+      - name: Run the package laws
+        run: hirsel test . --locked --backend cranelift,llvm --rerun --test-timeout 300 -j 2
