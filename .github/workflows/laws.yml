@@ -26,26 +26,9 @@ jobs:
         with:
           path: package-source
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: hirsel-lang/hirsel
-          ref: ba9dbc712371e9801fcdc44f8a6e97bb44d06f6f
-          path: toolchain-source
-          persist-credentials: false
-      - name: Build the pinned toolchain
-        working-directory: toolchain-source
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap lld zstd
-          rustup toolchain install --no-self-update
-          cargo fetch --locked
-          python3 tools/buck2/prepare.py --local
-          archive=$(.buck2/bin/buck2 build -j4 //:hirsel-toolchain-base --show-full-simple-output)
-          test -f "$archive"
-          prefix="$RUNNER_TEMP/hirsel"
-          mkdir -p "$prefix"
-          tar -m -C "$prefix" -xf "$archive"
-          printf '%s\n' "$prefix" >> "$GITHUB_PATH"
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@c0d19bc1976d1e777f43f163c7fe201866ac9b8c # v0.4.4-pre
+      - name: Fetch locked dependencies
+        run: hirsel fetch . --locked
       - name: Check and pack the package
         run: |
           hirsel fmt --check .
