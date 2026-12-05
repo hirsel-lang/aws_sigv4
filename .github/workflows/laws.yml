@@ -3,37 +3,19 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: '15 0 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
-env:
-  HIRSEL_JOBS: '2'
+concurrency:
+  group: laws-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  released-toolchain:
-    uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
-
   laws:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    defaults:
-      run:
-        working-directory: package-source
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: package-source
-          persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@c0d19bc1976d1e777f43f163c7fe201866ac9b8c # v0.4.4-pre
-      - name: Fetch locked dependencies
-        run: hirsel fetch . --locked
-      - name: Check and pack the package
-        run: |
-          hirsel fmt --check .
-          hirsel check . --frozen
-          hirsel audit . --frozen
-          hirsel pack . --frozen --output "$RUNNER_TEMP/aws_sigv4.hpkg"
-      - name: Run the package laws
-        run: hirsel test . --locked --backend cranelift,llvm --rerun --test-timeout 300 -j 2
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@c80739d56db14466115377517ea348059ed8fb93
+    with:
+      checks: hirsel pack . --frozen --output "$RUNNER_TEMP/aws_sigv4.hpkg"
