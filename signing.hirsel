@@ -89,8 +89,16 @@ fn utc_date(day: u64) -> Result[Inline[u8, 8], Error] noalloc {
     let y: u64 = int.widen(std.time.year(date))
     let m: u64 = int.widen(std.time.month(date))
     let d: u64 = int.widen(std.time.day(date))
-    Ok([decimal_digit(y, 1000), decimal_digit(y, 100), decimal_digit(y, 10), decimal_digit(y, 1),
-        decimal_digit(m, 10), decimal_digit(m, 1), decimal_digit(d, 10), decimal_digit(d, 1)])
+    Ok([
+        decimal_digit(y, 1000),
+        decimal_digit(y, 100),
+        decimal_digit(y, 10),
+        decimal_digit(y, 1),
+        decimal_digit(m, 10),
+        decimal_digit(m, 1),
+        decimal_digit(d, 10),
+        decimal_digit(d, 1),
+    ])
 }
 
 fn amz_date(date: Inline[u8, 8], ms: u64) -> Inline[u8, 16] noalloc {
@@ -98,9 +106,27 @@ fn amz_date(date: Inline[u8, 8], ms: u64) -> Inline[u8, 16] noalloc {
     let h = seconds / 3600 % 24
     let m = seconds / 60 % 60
     let s = seconds % 60
-    let stamp: Inline[u8, 16] = [date[0], date[1], date[2], date[3], date[4], date[5], date[6],
-        date[7], b'T', decimal_digit(h, 10), decimal_digit(h, 1), decimal_digit(m, 10),
-        decimal_digit(m, 1), decimal_digit(s, 10), decimal_digit(s, 1), b'Z']
+    let stamp: Inline[
+        u8,
+        16,
+    ] = [
+        date[0],
+        date[1],
+        date[2],
+        date[3],
+        date[4],
+        date[5],
+        date[6],
+        date[7],
+        b'T',
+        decimal_digit(h, 10),
+        decimal_digit(h, 1),
+        decimal_digit(m, 10),
+        decimal_digit(m, 1),
+        decimal_digit(s, 10),
+        decimal_digit(s, 1),
+        b'Z',
+    ]
     stamp
 }
 
@@ -114,8 +140,13 @@ pub fn write_date(mut out: Bytes, ms: u64) -> Result[(), Error] {
     Ok(())
 }
 
-fn derive(derive_key: DeriveKey, key: Secret, prefix: Bytes, data: Bytes, uses: String) -> Result[
-    Secret, Error] {
+fn derive(
+    derive_key: DeriveKey,
+    key: Secret,
+    prefix: Bytes,
+    data: Bytes,
+    uses: String,
+) -> Result[Secret, Error] {
     match derive_key(key, prefix, data, uses) {
         Ok(k) => Ok(take k),
         Error(err) => Error(Derive(err)),
@@ -134,8 +165,13 @@ fn valid_scope(part: String) -> bool noalloc {
     true
 }
 
-fn scope_key(derive_key: DeriveKey, root: Secret, date: Bytes, region_bytes: Bytes,
-    service_bytes: Bytes) -> Result[Secret, Error] {
+fn scope_key(
+    derive_key: DeriveKey,
+    root: Secret,
+    date: Bytes,
+    region_bytes: Bytes,
+    service_bytes: Bytes,
+) -> Result[Secret, Error] {
     let empty = string.as_bytes("")
     let k_date = derive(derive_key, root, string.as_bytes("AWS4"), date, "kdf")?
     let k_region = derive(derive_key, k_date, empty, region_bytes, "kdf")?
@@ -146,8 +182,13 @@ fn scope_key(derive_key: DeriveKey, root: Secret, date: Bytes, region_bytes: Byt
 /// Derives the signing key a verifier needs for a request whose credential
 /// scope names `date` (YYYYMMDD), `aws_region` and `service`. The key is
 /// sealed for MAC use only.
-pub fn scope_signing_key(root: Secret, date: String, aws_region: String, service: String,
-    derive_key: DeriveKey) -> Result[Secret, Error] {
+pub fn scope_signing_key(
+    root: Secret,
+    date: String,
+    aws_region: String,
+    service: String,
+    derive_key: DeriveKey,
+) -> Result[Secret, Error] {
     if string.byte_len(date) != 8 || !valid_scope(aws_region) || !valid_scope(service) {
         return Error(InvalidScope)
     }
@@ -156,18 +197,29 @@ pub fn scope_signing_key(root: Secret, date: String, aws_region: String, service
             return Error(InvalidScope)
         }
     }
-    scope_key(derive_key, root, string.as_bytes(date), string.as_bytes(aws_region),
-        string.as_bytes(service))
+    scope_key(
+        derive_key,
+        root,
+        string.as_bytes(date),
+        string.as_bytes(aws_region),
+        string.as_bytes(service),
+    )
 }
 
-fn day_key(derive_key: DeriveKey, root: Secret, aws_region: String, service: String, day: u64) ->
-    Result[Daily, Error] {
+fn day_key(
+    derive_key: DeriveKey,
+    root: Secret,
+    aws_region: String,
+    service: String,
+    day: u64,
+) -> Result[Daily, Error] {
     let date = utc_date(day)?
     let end = string.as_bytes("/aws4_request")
     let region_bytes = string.as_bytes(aws_region)
     let service_bytes = string.as_bytes(service)
     let mut scope: Bytes = list.with_capacity(
-        10 + list.len(region_bytes) + list.len(service_bytes) + list.len(end))
+        10 + list.len(region_bytes) + list.len(service_bytes) + list.len(end),
+    )
     let _ = bytebuf.append_inline(mut scope, date, 0, 8)
     let key = scope_key(derive_key, root, scope, region_bytes, service_bytes)?
     list.push(mut scope, b'/')
@@ -184,8 +236,13 @@ fn in_grace(ms: u64) -> bool noalloc {
 
 /// Opens a cache for one credential, region and service. During the first 15
 /// UTC minutes of the day it also derives yesterday's key.
-pub fn open(now_ms: u64, take root: Secret, take aws_region: String, take service: String,
-    take ops: KeyOps) -> Result[Signer, Error] {
+pub fn open(
+    now_ms: u64,
+    take root: Secret,
+    take aws_region: String,
+    take service: String,
+    take ops: KeyOps,
+) -> Result[Signer, Error] {
     if !valid_scope(aws_region) || !valid_scope(service) {
         return Error(InvalidScope)
     }
@@ -196,9 +253,13 @@ pub fn open(now_ms: u64, take root: Secret, take aws_region: String, take servic
     } else {
         None
     }
-    Ok(Signer(root: take root, aws_region: take aws_region, service: take service,
+    Ok(Signer(
+        root: take root,
+        aws_region: take aws_region,
+        service: take service,
         keys: SigningKeys(today: take today, yesterday: take yesterday, hmac: ops.hmac),
-        ops: take ops))
+        ops: take ops,
+    ))
 }
 
 fn share_day(day: Daily, share: ShareKey) -> Daily noalloc {
@@ -211,16 +272,23 @@ pub fn share_keys(s: Signer) -> SigningKeys noalloc {
         Some(day) => Some(share_day(day, s.ops.share)),
         None => None,
     }
-    SigningKeys(today: share_day(s.keys.today, s.ops.share), yesterday: take yesterday,
-        hmac: s.ops.hmac)
+    SigningKeys(
+        today: share_day(s.keys.today, s.ops.share),
+        yesterday: take yesterday,
+        hmac: s.ops.hmac,
+    )
 }
 
 /// Gives another lane a signer with the same root, scope and current keys.
 pub fn share_signer(s: Signer) -> Signer {
     let share = s.ops.share
-    Signer(root: share(s.root), aws_region: clone(s.aws_region), service: clone(s.service),
+    Signer(
+        root: share(s.root),
+        aws_region: clone(s.aws_region),
+        service: clone(s.service),
         keys: share_keys(s),
-        ops: KeyOps(derive: s.ops.derive, share: s.ops.share, hmac: s.ops.hmac))
+        ops: KeyOps(derive: s.ops.derive, share: s.ops.share, hmac: s.ops.hmac),
+    )
 }
 
 /// Updates the cache for the caller's current UTC time in Unix milliseconds.
@@ -245,8 +313,11 @@ pub fn refresh(mut s: Signer, now: u64) -> Result[(), Error] {
     Ok(())
 }
 
-fn select(keys: SigningKeys, now_ms: u64, timestamp_ms: u64) -> Option[View[
-    Daily]] in keys noalloc {
+fn select(
+    keys: SigningKeys,
+    now_ms: u64,
+    timestamp_ms: u64,
+) -> Option[View[Daily]] in keys noalloc {
     let day = timestamp_ms / DAY_MS
     let today = now_ms / DAY_MS
     if day != today && !(in_grace(now_ms) && day == today - 1) {
@@ -270,8 +341,12 @@ fn mac(hmac: Hmac, key: Secret, data: Bytes) -> Result[Inline[u8, 32], Error] no
 
 /// Signs a prepared SigV4 string with the key for timestamp_ms.
 /// now_ms is the unadjusted UTC clock reading. Alloc: none.
-pub fn sign(keys: SigningKeys, now_ms: u64, timestamp_ms: u64, string_to_sign: Bytes) -> Result[
-    Inline[u8, 32], Error] noalloc {
+pub fn sign(
+    keys: SigningKeys,
+    now_ms: u64,
+    timestamp_ms: u64,
+    string_to_sign: Bytes,
+) -> Result[Inline[u8, 32], Error] noalloc {
     let Some(day) = select(keys, now_ms, timestamp_ms) else {
         return Error(KeyUnavailable)
     }
@@ -294,9 +369,13 @@ fn append_digest(mut out: Bytes, digest: Inline[u8, 32]) -> Result[(), Error] {
     if list.capacity(out) - list.len(out) < 64 {
         return Error(NoSpace)
     }
-    std.hex.append_from(mut out, 32, scoped fn(i: u64) -> u8 {
-        digest[i]
-    })
+    std.hex.append_from(
+        mut out,
+        32,
+        scoped fn(i: u64) -> u8 {
+            digest[i]
+        },
+    )
     Ok(())
 }
 
@@ -337,10 +416,14 @@ fn request_line(mut out: Bytes, method: String, uri: String, query: Bytes) -> Re
     text(mut out, "\n")
 }
 
-fn validate_field(headers: List[std.http_client.Header], i: u64, name: Bytes, value: Bytes) ->
-    Result[(), Error] noalloc {
-    if !std.http1.valid_field(name, value) || (i != 0 && list.compare_bytes(
-        string.as_bytes(headers[i - 1].name), name) != Less) {
+fn validate_field(
+    headers: List[std.http_client.Header],
+    i: u64,
+    name: Bytes,
+    value: Bytes,
+) -> Result[(), Error] noalloc {
+    if !std.http1.valid_field(name, value)
+        || (i != 0 && list.compare_bytes(string.as_bytes(headers[i - 1].name), name) != Less) {
         return Error(InvalidRequest)
     }
     for c in name {
@@ -444,8 +527,12 @@ fn access_key_id(access_key: String) -> Result[(), Error] noalloc {
 
 // Replaces the canonical request in scratch with its string to sign and
 // returns the signature.
-fn signed(hmac: Hmac, day: Daily, date: Inline[u8, 16], mut scratch: Bytes) -> Result[Inline[u8,
-    32], Error] {
+fn signed(
+    hmac: Hmac,
+    day: Daily,
+    date: Inline[u8, 16],
+    mut scratch: Bytes,
+) -> Result[Inline[u8, 32], Error] {
     let digest = sha256.hash(scratch)
     list.clear(mut scratch)
     text(mut scratch, "AWS4-HMAC-SHA256\n")?
@@ -464,8 +551,15 @@ fn signed(hmac: Hmac, day: Daily, date: Inline[u8, 16], mut scratch: Bytes) -> R
 /// Include host, x-amz-date, any x-amz-security-token as Public, and the
 /// checksum header for a Plaintext payload. Combine repeated fields first.
 /// Uses only the capacity already present in scratch and out.
-pub fn authorize(keys: SigningKeys, mut out: Bytes, mut scratch: Bytes, now_ms: u64,
-    timestamp_ms: u64, access_key: String, r: Request) -> Result[(), Error] {
+pub fn authorize(
+    keys: SigningKeys,
+    mut out: Bytes,
+    mut scratch: Bytes,
+    now_ms: u64,
+    timestamp_ms: u64,
+    access_key: String,
+    r: Request,
+) -> Result[(), Error] {
     let Some(day) = select(keys, now_ms, timestamp_ms) else {
         return Error(KeyUnavailable)
     }
@@ -496,8 +590,12 @@ fn byte(mut out: Bytes, b: u8) -> Result[(), Error] {
 // Appends data with every octet outside the SigV4 unreserved set escaped.
 fn encoded(mut out: Bytes, data: Bytes) -> Result[(), Error] {
     for b in data {
-        if int.is_ascii_alpha(b) || int.is_ascii_digit(b) || b == b'-' || b == b'_' || b == b'.' ||
-            b == b'~' {
+        if int.is_ascii_alpha(b)
+            || int.is_ascii_digit(b)
+            || b == b'-'
+            || b == b'_'
+            || b == b'.'
+            || b == b'~' {
             byte(mut out, b)?
         } else {
             let (hi, lo) = std.hex.encode_byte(b, true)
@@ -562,15 +660,22 @@ fn host_position(headers: List[std.http_client.Header]) -> Result[u64, Error] no
     Ok(before)
 }
 
-fn presigned_names(mut out: Bytes, headers: List[std.http_client.Header], host_at: u64,
-    escape: bool) -> Result[(), Error] {
+fn presigned_names(
+    mut out: Bytes,
+    headers: List[std.http_client.Header],
+    host_at: u64,
+    escape: bool,
+) -> Result[(), Error] {
     for i in 0u64 .. list.len(headers) + 1 {
         if i != 0 {
-            text(mut out, if escape {
-                "%3B"
-            } else {
-                ";"
-            })?
+            text(
+                mut out,
+                if escape {
+                    "%3B"
+                } else {
+                    ";"
+                },
+            )?
         }
         if i == host_at {
             text(mut out, "host")?
@@ -596,8 +701,14 @@ fn presigned_names(mut out: Bytes, headers: List[std.http_client.Header], host_a
 /// and p.headers with UNSIGNED-PAYLOAD at the explicit UTC timestamp. Refuses an expiry outside
 /// 1..=604800 seconds with InvalidExpiry. Uses only the capacity already
 /// present in scratch and out.
-pub fn presign(keys: SigningKeys, mut out: Bytes, mut scratch: Bytes, timestamp_ms: u64,
-    access_key: String, p: Presign) -> Result[(), Error] {
+pub fn presign(
+    keys: SigningKeys,
+    mut out: Bytes,
+    mut scratch: Bytes,
+    timestamp_ms: u64,
+    access_key: String,
+    p: Presign,
+) -> Result[(), Error] {
     let Some(day) = select(keys, timestamp_ms, timestamp_ms) else {
         return Error(KeyUnavailable)
     }
