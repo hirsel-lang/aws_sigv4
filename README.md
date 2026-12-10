@@ -19,8 +19,8 @@ requests and carries no derivation authority.
 
 Use `write_date` to format the timestamp for `x-amz-date`. Call
 `authorize` with the same timestamp and the unadjusted wall clock reading.
-Pass the AWS-encoded URI and sorted encoded query. Supply the headers
-to sign, sorted by lowercase name, with repeated fields combined. Include
+Pass the AWS-encoded URI and query. Supply the headers to sign in
+lowercase-name order with repeated fields combined. Include
 `host` and `x-amz-date`. A temporary credential's session token is public
 and must be included as `x-amz-security-token`.
 
@@ -32,8 +32,18 @@ supplied SHA-256 payload digest.
 `authorize` writes the header value to a caller-provided buffer and uses
 caller-provided scratch space for canonicalization. It returns `NoSpace`
 if either buffer has insufficient capacity. `sign` accepts an already
-prepared string to sign. Both operations allocate no storage and reject a
-timestamp with no eligible cached key.
+prepared string to sign. Both operations reject a timestamp with no eligible
+cached key. Sorted query pairs require no additional allocation.
+
+`canonical_request` writes the bytes used by both signing modes and by
+`verify`. Query pairs sort by encoded name and value. Header names are
+lowercased, and horizontal whitespace in field values is trimmed and collapsed.
+
+For header authentication, derive a key with `scope_signing_key` for the
+expected date, region and service. Pass that key, the expected credential
+scope, the request target, headers and body to `verify`, with the caller's
+`secret.verify_hmac_sha256` function. Check freshness and service policy
+for unsigned payloads at the call site.
 
 `share_signer` gives another lane a signer with the same root, scope and
 keys.

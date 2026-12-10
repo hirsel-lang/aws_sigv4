@@ -10,6 +10,8 @@ pub type ShareKey = fn(Secret) -> Secret noalloc
 
 pub type Hmac = fn(Secret, Bytes) -> Result[Inline[u8, 32], MacError] noalloc
 
+pub type VerifyMac = fn(Secret, Bytes, Bytes) -> Result[bool, MacError] noalloc
+
 /// Operations supplied by the caller that holds the sealed keys.
 pub type KeyOps: send {
     derive: DeriveKey,
@@ -379,12 +381,78 @@ fn append_digest(mut out: Bytes, digest: Inline[u8, 32]) -> Result[(), Error] {
     Ok(())
 }
 
-fn signed_headers(mut out: Bytes, headers: List[std.http_client.Header]) -> Result[(), Error] {
-    for i in 0u64 .. list.len(headers) {
-        if i > 0 {
-            text(mut out, ";")?
+fn query_order(
+    query: Bytes,
+    a: (std.http1.Span, std.http1.Span),
+    b: (std.http1.Span, std.http1.Span),
+) -> Order noalloc {
+    let (a_key, a_value) = a
+    let (b_key, b_value) = b
+    let keys = list.compare_bytes(
+        list.slice(query, a_key.start, a_key.end),
+        list.slice(query, b_key.start, b_key.end),
+    )
+    if keys != Equal {
+        return keys
+    }
+    list.compare_bytes(
+        list.slice(query, a_value.start, a_value.end),
+        list.slice(query, b_value.start, b_value.end),
+    )
+}
+
+fn write_pair(
+    mut out: Bytes,
+    query: Bytes,
+    pair: (std.http1.Span, std.http1.Span),
+    separate: bool,
+) -> Result[(), Error] {
+    let (key, value) = pair
+    if separate {
+        text(mut out, "&")?
+    }
+    append(mut out, list.slice(query, key.start, key.end))?
+    text(mut out, "=")?
+    append(mut out, list.slice(query, value.start, value.end))
+}
+
+fn canonical_query(mut out: Bytes, query: Bytes) -> Result[(), Error] {
+    let start = list.len(out)
+    let mut previous: Option[(std.http1.Span, std.http1.Span)] = None
+    let mut at = 0u64
+    while let Some((key, value, next)) = std.uri.next_pair(query, at) {
+        let pair = (key, value)
+        if let Some(last) = previous {
+            if query_order(query, last, pair) == Greater {
+                list.truncate(mut out, start)
+                return sort_query(mut out, query)
+            }
         }
-        text(mut out, headers[i].name)?
+        write_pair(mut out, query, pair, at != 0)?
+        previous = Some(pair)
+        at = next
+    }
+    Ok(())
+}
+
+fn sort_query(mut out: Bytes, query: Bytes) -> Result[(), Error] {
+    let mut pairs: List[(std.http1.Span, std.http1.Span)] = list.new()
+    let mut at = 0u64
+    while let Some((key, value, next)) = std.uri.next_pair(query, at) {
+        list.push(mut pairs, (key, value))
+        at = next
+    }
+    list.sort(
+        mut pairs,
+        scoped fn(
+            a: (std.http1.Span, std.http1.Span),
+            b: (std.http1.Span, std.http1.Span),
+        ) -> Order {
+            query_order(query, a, b)
+        },
+    )
+    for i in 0u64 .. list.len(pairs) {
+        write_pair(mut out, query, pairs[i], i != 0)?
     }
     Ok(())
 }
@@ -412,30 +480,24 @@ fn request_line(mut out: Bytes, method: String, uri: String, query: Bytes) -> Re
     text(mut out, "\n")?
     text(mut out, uri)?
     text(mut out, "\n")?
-    append(mut out, query)?
+    canonical_query(mut out, query)?
     text(mut out, "\n")
 }
 
-fn validate_field(
-    headers: List[std.http_client.Header],
-    i: u64,
-    name: Bytes,
-    value: Bytes,
-) -> Result[(), Error] noalloc {
-    if !std.http1.valid_field(name, value)
-        || (i != 0 && list.compare_bytes(string.as_bytes(headers[i - 1].name), name) != Less) {
-        return Error(InvalidRequest)
-    }
-    for c in name {
-        if int.to_ascii_lower(c) != c {
-            return Error(InvalidRequest)
+fn compare_names(a: Bytes, b: Bytes) -> Order noalloc {
+    for i in 0u64 .. order.min(list.len(a), list.len(b)) {
+        let cmp = order.compare(int.to_ascii_lower(a[i]), int.to_ascii_lower(b[i]))
+        if cmp != Equal {
+            return cmp
         }
     }
-    Ok(())
+    order.compare(list.len(a), list.len(b))
 }
 
 fn canonical_field(mut out: Bytes, name: Bytes, value: Bytes) -> Result[(), Error] {
-    append(mut out, name)?
+    for c in name {
+        byte(mut out, int.to_ascii_lower(c))?
+    }
     text(mut out, ":")?
     // Trim leading/trailing whitespace and collapse interior spaces and tabs.
     let mut start = 0u64
@@ -467,47 +529,67 @@ fn canonical_field(mut out: Bytes, name: Bytes, value: Bytes) -> Result[(), Erro
     text(mut out, "\n")
 }
 
-fn canonical(mut out: Bytes, r: Request, date: Inline[u8, 16]) -> Result[(), Error] {
-    request_line(mut out, r.method, r.uri, string.as_bytes(r.query))?
+/// Appends the canonical request for an AWS-encoded URI and query. Query pairs
+/// sort by encoded name and then value. Fields must be ordered by lowercase
+/// name and coalesced. Provide the Host field or supply it via presigned_host.
+pub fn canonical_request(
+    mut out: Bytes,
+    method: String,
+    uri: String,
+    query: Bytes,
+    headers: List[std.http_client.Header],
+    payload: Payload,
+    presigned_host: Option[View[String]],
+) -> Result[(), Error] {
+    request_line(mut out, method, uri, query)?
+    let host_at = match presigned_host {
+        Some(_) => Some(host_position(headers)?),
+        None => None,
+    }
     let mut has_host = false
-    let mut has_date = false
     let mut has_checksum = false
-    for i in 0u64 .. list.len(r.headers) {
-        let h = r.headers[i]
+    for i in 0u64 .. list.len(headers) {
+        if let Some(host) = presigned_host {
+            if host_at == Some(i) {
+                canonical_field(mut out, b"host", string.as_bytes(host))?
+            }
+        }
+        let h = headers[i]
         let name = string.as_bytes(h.name)
         let Public(value) = h.value else {
             return Error(InvalidRequest)
         }
-        validate_field(r.headers, i, name, value)?
-        if h.name == "host" {
-            has_host = std.http.valid_authority(value)
-        } else if h.name == "x-amz-date" {
-            if list.len(value) != 16 {
-                return Error(InvalidRequest)
-            }
-            for j in 0u64 .. 16u64 {
-                if value[j] != date[j] {
-                    return Error(InvalidRequest)
-                }
-            }
-            has_date = true
-        } else if h.name == "x-amz-checksum-crc32c" || h.name == "x-amz-checksum-crc64nvme" {
-            has_checksum = has_checksum || list.len(value) != 0
+        if !std.http1.valid_field(name, value)
+            || (i != 0 && compare_names(string.as_bytes(headers[i - 1].name), name) != Less) {
+            return Error(InvalidRequest)
+        }
+        if std.http1.equal_ascii(name, b"host") {
+            has_host = std.http.valid_authority(std.http1.trim_ows(value))
+        } else if std.http1.equal_ascii(name, b"x-amz-checksum-crc32c")
+            || std.http1.equal_ascii(name, b"x-amz-checksum-crc64nvme") {
+            has_checksum = has_checksum || list.len(std.http1.trim_ows(value)) != 0
         }
         canonical_field(mut out, name, value)?
     }
-    if !has_host || !has_date {
+    if let Some(host) = presigned_host {
+        if !std.http.valid_authority(string.as_bytes(host)) {
+            return Error(InvalidRequest)
+        }
+        if host_at == Some(list.len(headers)) {
+            canonical_field(mut out, b"host", string.as_bytes(host))?
+        }
+    } else if !has_host {
         return Error(InvalidRequest)
     }
-    if let Plaintext = r.payload {
+    if let Plaintext = payload {
         if !has_checksum {
             return Error(MissingChecksum)
         }
     }
     text(mut out, "\n")?
-    signed_headers(mut out, r.headers)?
+    signed_headers(mut out, headers, host_at, false)?
     text(mut out, "\n")?
-    match r.payload {
+    match payload {
         Sha256(digest) => append_digest(mut out, digest),
         _ => text(mut out, "UNSIGNED-PAYLOAD"),
     }
@@ -525,32 +607,32 @@ fn access_key_id(access_key: String) -> Result[(), Error] noalloc {
     Ok(())
 }
 
-// Replaces the canonical request in scratch with its string to sign and
-// returns the signature.
+// Replace the canonical request with its string to sign.
+fn string_to_sign(mut scratch: Bytes, date: Bytes, scope: Bytes) -> Result[(), Error] {
+    let digest = sha256.hash(scratch)
+    list.clear(mut scratch)
+    text(mut scratch, "AWS4-HMAC-SHA256\n")?
+    append(mut scratch, date)?
+    text(mut scratch, "\n")?
+    append(mut scratch, scope)?
+    text(mut scratch, "\n")?
+    append_digest(mut scratch, digest)
+}
+
 fn signed(
     hmac: Hmac,
     day: Daily,
     date: Inline[u8, 16],
     mut scratch: Bytes,
 ) -> Result[Inline[u8, 32], Error] {
-    let digest = sha256.hash(scratch)
-    list.clear(mut scratch)
-    text(mut scratch, "AWS4-HMAC-SHA256\n")?
-    if !bytebuf.append_inline(mut scratch, date, 0, 16) {
-        return Error(NoSpace)
-    }
-    text(mut scratch, "\n")?
-    append(mut scratch, day.scope)?
-    text(mut scratch, "\n")?
-    append_digest(mut scratch, digest)?
+    string_to_sign(mut scratch, bytebuf.view_inline(date, 0, 16), day.scope)?
     mac(hmac, day.key, scratch)
 }
 
-/// Writes the Authorization field value. The caller supplies the canonical
-/// URI and sorted encoded query, plus lowercase headers sorted by name.
-/// Include host, x-amz-date, any x-amz-security-token as Public, and the
-/// checksum header for a Plaintext payload. Combine repeated fields first.
-/// Uses only the capacity already present in scratch and out.
+/// Writes the Authorization field value for an AWS-encoded URI and query.
+/// Supply headers in lowercase-name order with repeated fields combined.
+/// Include Host, X-Amz-Date, any X-Amz-Security-Token and, for Plaintext, a
+/// checksum. Sorted query pairs require no additional allocation.
 pub fn authorize(
     keys: SigningKeys,
     mut out: Bytes,
@@ -565,8 +647,28 @@ pub fn authorize(
     }
     access_key_id(access_key)?
     let date = amz_date(day.date, timestamp_ms)
+    let mut has_date = false
+    for h in r.headers {
+        if std.http1.equal_ascii(string.as_bytes(h.name), b"x-amz-date") {
+            let Public(value) = h.value else {
+                return Error(InvalidRequest)
+            }
+            has_date = std.http1.trim_ows(value) == bytebuf.view_inline(date, 0, 16)
+        }
+    }
+    if !has_date {
+        return Error(InvalidRequest)
+    }
     list.clear(mut scratch)
-    canonical(mut scratch, r, date)?
+    canonical_request(
+        mut scratch,
+        r.method,
+        r.uri,
+        string.as_bytes(r.query),
+        r.headers,
+        r.payload,
+        None,
+    )?
     let signature = signed(keys.hmac, day, date, mut scratch)?
     list.clear(mut out)
     text(mut out, "AWS4-HMAC-SHA256 Credential=")?
@@ -574,9 +676,147 @@ pub fn authorize(
     text(mut out, "/")?
     append(mut out, day.scope)?
     text(mut out, ", SignedHeaders=")?
-    signed_headers(mut out, r.headers)?
+    signed_headers(mut out, r.headers, None, false)?
     text(mut out, ", Signature=")?
     append_digest(mut out, signature)
+}
+
+/// Verifies a header signature against the caller's expected access key and
+/// scope, using its scope signing key. raw_target contains the AWS-encoded
+/// path and optional query as received. The caller checks timestamp freshness
+/// and applies any service-specific policy for unsigned payloads.
+pub fn verify(
+    credential_scope: String,
+    signing_key: Secret,
+    method: String,
+    raw_target: String,
+    fields: Map[String, String],
+    body: Bytes,
+    verify_mac: VerifyMac,
+) -> bool {
+    if let Some(
+        (take scratch, take tag),
+    ) = verification_input(credential_scope, method, raw_target, fields, body) {
+        if let Ok(true) = verify_mac(signing_key, scratch, tag) {
+            return true
+        }
+    }
+    false
+}
+
+fn verification_input(
+    credential_scope: String,
+    method: String,
+    raw_target: String,
+    fields: Map[String, String],
+    body: Bytes,
+) -> Option[(Bytes, Bytes)] {
+    let mut lower: Map[String, String] = map.new()
+    let mut required = 0u64
+    for (name, value) in fields {
+        let mut key = clone(name)
+        string.make_ascii_lower(mut key)
+        if map.get(lower, key) != None {
+            return None
+        }
+        if requires_signature(key) {
+            required += 1
+        }
+        map.insert(mut lower, take key, clone(value))
+    }
+    let auth = map.get(lower, "authorization")?
+    let (credential, rest) = string.split_once(auth, ", SignedHeaders=")?
+    let (signed, signature) = string.split_once(rest, ", Signature=")?
+    let actual_credential = string.strip_prefix(credential, "AWS4-HMAC-SHA256 Credential=")?
+    if actual_credential != credential_scope || string.byte_len(signature) != 64 {
+        return None
+    }
+    let (_, scope) = string.split_once(credential_scope, "/")?
+    let (day, _) = string.split_once(scope, "/")?
+    let raw_date = map.get(lower, "x-amz-date")?
+    let date = string.trim_ascii(raw_date)
+    if string.byte_len(day) != 8 || string.byte_len(date) != 16 || !string.starts_with(date, day) {
+        return None
+    }
+
+    let mut headers: List[std.http_client.Header] = list.new()
+    let mut capacity = 128
+        + 2 * string.byte_len(raw_target)
+        + string.byte_len(method)
+        + string.byte_len(signed)
+        + string.byte_len(scope)
+    let mut at = 0u64
+    let mut signed_required = 0u64
+    let mut has_date = false
+    while let Some((name, next)) = string.next_split(signed, at, ";") {
+        let value = map.get(lower, name)?
+        list.push(
+            mut headers,
+            std.http_client.Header(
+                name: string.from(name),
+                value: Public(clone(string.as_bytes(value))),
+            ),
+        )
+        capacity += string.byte_len(name) + string.byte_len(value) + 2
+        has_date = has_date || name == "x-amz-date"
+        if requires_signature(name) {
+            signed_required += 1
+        }
+        at = next
+    }
+    if !has_date || signed_required != required {
+        return None
+    }
+
+    let mut tag: Bytes = list.with_capacity(32)
+    if !std.hex.decode(mut tag, string.as_bytes(signature)) {
+        return None
+    }
+    let mut scratch: Bytes = list.with_capacity(capacity)
+    let payload = match map.get(lower, "x-amz-content-sha256") {
+        Some(value) => {
+            let hash = std.http1.trim_ows(string.as_bytes(value))
+            if hash == b"UNSIGNED-PAYLOAD" {
+                Tls
+            } else {
+                let digest = sha256.hash(body)
+                if let Error(_) = append_digest(mut scratch, digest) {
+                    return None
+                }
+                if scratch != hash {
+                    return None
+                }
+                list.clear(mut scratch)
+                Sha256(digest)
+            }
+        },
+        None => Sha256(sha256.hash(body)),
+    }
+    let (path, query) = match string.split_once(raw_target, "?") {
+        Some((path, query)) => (path, query),
+        None => (string.slice(raw_target, 0, string.byte_len(raw_target)), ""),
+    }
+    if let Error(
+        _,
+    ) = canonical_request(
+        mut scratch,
+        method,
+        path,
+        string.as_bytes(query),
+        headers,
+        payload,
+        None,
+    ) {
+        return None
+    }
+    if let Error(_) = string_to_sign(mut scratch, string.as_bytes(date), string.as_bytes(scope)) {
+        return None
+    }
+    Some((take scratch, take tag))
+}
+
+fn requires_signature(name: String) -> bool noalloc {
+    string.starts_with(name, "x-amz-") && name != "x-amz-content-sha256"
 }
 
 fn byte(mut out: Bytes, b: u8) -> Result[(), Error] {
@@ -590,21 +830,24 @@ fn byte(mut out: Bytes, b: u8) -> Result[(), Error] {
 // Appends data with every octet outside the SigV4 unreserved set escaped.
 fn encoded(mut out: Bytes, data: Bytes) -> Result[(), Error] {
     for b in data {
-        if int.is_ascii_alpha(b)
-            || int.is_ascii_digit(b)
-            || b == b'-'
-            || b == b'_'
-            || b == b'.'
-            || b == b'~' {
-            byte(mut out, b)?
-        } else {
-            let (hi, lo) = std.hex.encode_byte(b, true)
-            byte(mut out, b'%')?
-            byte(mut out, hi)?
-            byte(mut out, lo)?
-        }
+        encoded_byte(mut out, b)?
     }
     Ok(())
+}
+
+fn encoded_byte(mut out: Bytes, b: u8) -> Result[(), Error] {
+    if int.is_ascii_alpha(b)
+        || int.is_ascii_digit(b)
+        || b == b'-'
+        || b == b'_'
+        || b == b'.'
+        || b == b'~' {
+        return byte(mut out, b)
+    }
+    let (hi, lo) = std.hex.encode_byte(b, true)
+    byte(mut out, b'%')?
+    byte(mut out, hi)?
+    byte(mut out, lo)
 }
 
 fn decimal(mut out: Bytes, n: u64) -> Result[(), Error] {
@@ -642,14 +885,8 @@ fn extra_query(query: String) -> bool noalloc {
 
 fn host_position(headers: List[std.http_client.Header]) -> Result[u64, Error] noalloc {
     let mut before = 0u64
-    for i in 0u64 .. list.len(headers) {
-        let field = headers[i]
-        let Public(value) = field.value else {
-            return Error(InvalidRequest)
-        }
-        let name = string.as_bytes(field.name)
-        validate_field(headers, i, name, value)?
-        match list.compare_bytes(name, string.as_bytes("host")) {
+    for field in headers {
+        match compare_names(string.as_bytes(field.name), string.as_bytes("host")) {
             Less => {
                 before += 1
             },
@@ -660,40 +897,45 @@ fn host_position(headers: List[std.http_client.Header]) -> Result[u64, Error] no
     Ok(before)
 }
 
-fn presigned_names(
+fn signed_headers(
     mut out: Bytes,
     headers: List[std.http_client.Header],
-    host_at: u64,
+    host_at: Option[u64],
     escape: bool,
 ) -> Result[(), Error] {
+    let mut separate = false
     for i in 0u64 .. list.len(headers) + 1 {
-        if i != 0 {
-            text(
-                mut out,
-                if escape {
-                    "%3B"
-                } else {
-                    ";"
-                },
-            )?
-        }
-        if i == host_at {
+        if host_at == Some(i) {
+            if separate {
+                header_separator(mut out, escape)?
+            }
             text(mut out, "host")?
-        } else {
-            let at = if i < host_at {
-                i
-            } else {
-                i - 1
+            separate = true
+        }
+        if i < list.len(headers) {
+            if separate {
+                header_separator(mut out, escape)?
             }
-            let name = string.as_bytes(headers[at].name)
-            if escape {
-                encoded(mut out, name)?
-            } else {
-                append(mut out, name)?
+            for c in string.as_bytes(headers[i].name) {
+                let b = int.to_ascii_lower(c)
+                if escape {
+                    encoded_byte(mut out, b)?
+                } else {
+                    byte(mut out, b)?
+                }
             }
+            separate = true
         }
     }
     Ok(())
+}
+
+fn header_separator(mut out: Bytes, escape: bool) -> Result[(), Error] {
+    if escape {
+        text(mut out, "%3B")
+    } else {
+        text(mut out, ";")
+    }
 }
 
 /// Writes a query-string presigned URL for p into out: origin, uri and the
@@ -726,7 +968,7 @@ pub fn presign(
     if !std.http.valid_authority(string.as_bytes(host)) || !extra_query(p.query) {
         return Error(InvalidRequest)
     }
-    let host_at = host_position(p.headers)?
+    let host_at = Some(host_position(p.headers)?)
     let date = amz_date(day.date, timestamp_ms)
     list.clear(mut out)
     text(mut out, p.origin)?
@@ -748,7 +990,7 @@ pub fn presign(
         encoded(mut out, string.as_bytes(p.token))?
     }
     text(mut out, "&X-Amz-SignedHeaders=")?
-    presigned_names(mut out, p.headers, host_at, true)?
+    signed_headers(mut out, p.headers, host_at, true)?
     if p.query != "" {
         text(mut out, "&")?
         text(mut out, p.query)?
@@ -758,26 +1000,15 @@ pub fn presign(
         Put => "PUT",
     }
     list.clear(mut scratch)
-    request_line(mut scratch, method, p.uri, list.slice(out, query_start, list.len(out)))?
-    for i in 0u64 .. list.len(p.headers) + 1 {
-        if i == host_at {
-            canonical_field(mut scratch, string.as_bytes("host"), string.as_bytes(host))?
-        } else {
-            let at = if i < host_at {
-                i
-            } else {
-                i - 1
-            }
-            let field = p.headers[at]
-            let Public(value) = field.value else {
-                return Error(InvalidRequest)
-            }
-            canonical_field(mut scratch, string.as_bytes(field.name), value)?
-        }
-    }
-    text(mut scratch, "\n")?
-    presigned_names(mut scratch, p.headers, host_at, false)?
-    text(mut scratch, "\nUNSIGNED-PAYLOAD")?
+    canonical_request(
+        mut scratch,
+        method,
+        p.uri,
+        list.slice(out, query_start, list.len(out)),
+        p.headers,
+        Tls,
+        Some(host),
+    )?
     let signature = signed(keys.hmac, day, date, mut scratch)?
     text(mut out, "&X-Amz-Signature=")?
     append_digest(mut out, signature)

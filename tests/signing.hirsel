@@ -15,6 +15,10 @@ fn hmac(key: Secret, data: Bytes) -> Result[Inline[u8, 32], MacError] noalloc {
     secret.hmac_sha256(key, data)
 }
 
+fn verify_mac(key: Secret, data: Bytes, tag: Bytes) -> Result[bool, MacError] noalloc {
+    secret.verify_hmac_sha256(key, data, tag)
+}
+
 fn key_ops() -> aws_sigv4.KeyOps noalloc {
     aws_sigv4.KeyOps(derive: derive_key, share: share_key, hmac: hmac)
 }
@@ -348,8 +352,8 @@ fn presigned_urls_holds() -> bool {
 }
 
 // AWS aws4_testsuite at botocore 68dc87f17df7e9645bd73eb81db04c4b956ec865,
-// tests/unit/auth/aws4_testsuite. The signer takes a canonical request
-// target and lowercased, sorted, coalesced field names from the caller.
+// tests/unit/auth/aws4_testsuite. Field names are in canonical order and
+// duplicate field values are coalesced in their original wire order.
 // The published string-to-sign checks the digest of the .creq bytes.
 // The .authz field checks the signature over those same bytes.
 type AwsVector {
@@ -367,6 +371,9 @@ type AwsVector {
 fn aws_canonical_request_vectors() -> Result[(), ()] {
     let root = result
         .unwrap(secret.seal(string.into_bytes("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"), "kdf"))
+    let scope = "AKIDEXAMPLE/20150830/us-east-1/service/aws4_request"
+    let key = result
+        .unwrap(aws_sigv4.scope_signing_key(root, "20150830", "us-east-1", "service", derive_key))
     let signer = result
         .unwrap(aws_sigv4.open(SIGNED_AT, take root, "us-east-1", "service", key_ops()))
     let keys = aws_sigv4.share_keys(signer)
@@ -376,14 +383,24 @@ fn aws_canonical_request_vectors() -> Result[(), ()] {
         AwsVector,
     ] = [
         AwsVector(
+            name: "get-vanilla",
+            method: "GET",
+            uri: "/",
+            query: "",
+            fields: [("Host", "example.amazonaws.com"), ("X-Amz-Date", "20150830T123600Z")],
+            body: "",
+            string_to_sign: "AWS4-HMAC-SHA256\n20150830T123600Z\n20150830/us-east-1/service/aws4_request\nbb579772317eb040ac9ed261061d46c1f17a8133879d6129b6e1c25292927e63",
+            authorization: "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31",
+        ),
+        AwsVector(
             name: "get-header-value-trim",
             method: "GET",
             uri: "/",
             query: "",
             fields: [
                 ("host", "example.amazonaws.com"),
-                ("my-header1", " value1"),
-                ("my-header2", " \"a   b   c\""),
+                ("My-Header1", " value1"),
+                ("My-Header2", " \"a   b   c\""),
                 ("x-amz-date", "20150830T123600Z"),
             ],
             body: "",
@@ -442,7 +459,7 @@ fn aws_canonical_request_vectors() -> Result[(), ()] {
             name: "get-vanilla-query-order-encoded",
             method: "GET",
             uri: "/",
-            query: "%E1%88%B4=Value1&Param=Value2&Param-3=Value3",
+            query: "Param-3=Value3&Param=Value2&%E1%88%B4=Value1",
             fields: [("host", "example.amazonaws.com"), ("x-amz-date", "20150830T123600Z")],
             body: "",
             string_to_sign: "AWS4-HMAC-SHA256\n20150830T123600Z\n20150830/us-east-1/service/aws4_request\n868294f5c38bd141c4972a373a76654f1418a8e4fc18b2e7903ae45e8ae0ec71",
@@ -452,7 +469,7 @@ fn aws_canonical_request_vectors() -> Result[(), ()] {
             name: "get-vanilla-query-order-value",
             method: "GET",
             uri: "/",
-            query: "Param1=value1&Param1=value2",
+            query: "Param1=value2&Param1=value1",
             fields: [("host", "example.amazonaws.com"), ("x-amz-date", "20150830T123600Z")],
             body: "",
             string_to_sign: "AWS4-HMAC-SHA256\n20150830T123600Z\n20150830/us-east-1/service/aws4_request\nc968629d70850097a2d8781c9bf7edcb988b04cac14cca9be4acc3595f884606",
@@ -520,7 +537,27 @@ fn aws_canonical_request_vectors() -> Result[(), ()] {
             "AKIDEXAMPLE",
             r,
         ))
-        if scratch != string.as_bytes(v.string_to_sign) || out != string.as_bytes(v.authorization) {
+        let mut wire = string.from(v.uri)
+        if v.query != "" {
+            string.push(mut wire, "?")
+            string.push(mut wire, v.query)
+        }
+        let mut fields: Map[String, String] = map.new()
+        for (name, value) in v.fields {
+            map.insert(mut fields, clone(name), clone(value))
+        }
+        map.insert(mut fields, string.from("Authorization"), clone(v.authorization))
+        if scratch != string.as_bytes(v.string_to_sign)
+            || out != string.as_bytes(v.authorization)
+            || !aws_sigv4.verify(
+                scope,
+                key,
+                v.method,
+                wire,
+                fields,
+                string.as_bytes(v.body),
+                verify_mac,
+            ) {
             fail(clone(v.name))
         }
     }
@@ -549,6 +586,56 @@ fn aws_canonical_request_vectors() -> Result[(), ()] {
         Error(InvalidRequest) => Ok(()),
         _ => Error(()),
     }
+}
+
+@test
+fn verify_canonical_equivalence() -> Result[(), ()] {
+    let root = result
+        .unwrap(secret.seal(string.into_bytes("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"), "kdf"))
+    let scope = "AKIDEXAMPLE/20150830/us-east-1/service/aws4_request"
+    let key = result
+        .unwrap(aws_sigv4.scope_signing_key(root, "20150830", "us-east-1", "service", derive_key))
+    let signer = result
+        .unwrap(aws_sigv4.open(SIGNED_AT, take root, "us-east-1", "service", key_ops()))
+    let mut scratch: Bytes = list.with_capacity(512)
+    let mut auth: Bytes = list.with_capacity(512)
+    let req = aws_sigv4.Request(
+        method: "GET",
+        uri: "/",
+        query: "a=1&b=2",
+        headers: [
+            field("host", "example.amazonaws.com"),
+            field("my-header", "one two"),
+            field("x-amz-date", "20150830T123600Z"),
+        ],
+        payload: Sha256(sha256.hash(b"")),
+    )
+    result
+        .unwrap(aws_sigv4.authorize(
+        aws_sigv4.share_keys(signer),
+        mut auth,
+        mut scratch,
+        SIGNED_AT,
+        SIGNED_AT,
+        "AKIDEXAMPLE",
+        req,
+    ))
+    let mut fields: Map[String, String] = map.new()
+    map.insert(mut fields, string.from("authorization"), result.unwrap(string.from_utf8(take auth)))
+    map.insert(mut fields, string.from("HOST"), string.from("example.amazonaws.com"))
+    map.insert(mut fields, string.from("X-Amz-Date"), string.from("20150830T123600Z"))
+    map.insert(mut fields, string.from("My-Header"), string.from(" \tone  \t two  "))
+    if !aws_sigv4.verify(scope, key, "GET", "/?b=2&a=1", fields, b"", verify_mac)
+        || aws_sigv4.verify(scope, key, "GET", "/?b=3&a=1", fields, b"", verify_mac) {
+        return Error(())
+    }
+    for changed in ["one two!", "one t wo", "one Two", "onetwo"] {
+        map.insert(mut fields, string.from("My-Header"), clone(changed))
+        if aws_sigv4.verify(scope, key, "GET", "/?a=1&b=2", fields, b"", verify_mac) {
+            return Error(())
+        }
+    }
+    Ok(())
 }
 
 // Independent HMAC-SHA256 derivation of the AWS S3 query-auth example with signed
