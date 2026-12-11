@@ -46,7 +46,7 @@ pub opaque type Signer: send {
     ops: KeyOps
 }
 
-pub type Error: send =
+pub type Error: send + codec =
     Derive(SecretError)
     | Mac(MacError)
     | InvalidScope
