@@ -1,3 +1,9 @@
+//! AWS Signature Version 4 request signing and presigned URLs.
+//!
+//! Derives scoped signing keys (`scope_signing_key`, `open`, `refresh`) and signs
+//! HTTP requests (`Request`, `Payload`) and presigned URLs (`Presign`, `UrlMethod`)
+//! using caller-supplied HMAC and key-derivation operations (`KeyOps`).
+
 const DAY_MS: u64 = 86400000
 
 const GRACE_MS: u64 = 900000

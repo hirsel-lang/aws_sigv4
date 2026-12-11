@@ -1,10 +1,11 @@
 pkg_v1.Package(
     name: "hirsel.ai/aws_sigv4",
-    version: "1.0.2",
+    version: "1.0.3",
     min_hirsel: "0.5.0",
     description: Some(
         "AWS Signature Version 4 signing and presigned URLs using explicit keys, headers and UTC timestamps.",
     ),
+    topics: Some(["aws", "sigv4", "s3", "http", "auth"]),
     charge: ChargeV1,
     sources: [("signing.hirsel", "aws_sigv4")],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
