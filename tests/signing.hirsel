@@ -731,3 +731,59 @@ fn presign_binds_signed_headers_and_explicit_time() -> Result[(), ()] {
     }
     Ok(())
 }
+
+fn round_trip_error(err: aws_sigv4.Error) -> aws_sigv4.Error {
+    let c: std.codec.Codec[aws_sigv4.Error] = std.codec.of()
+    let mut encoded: Bytes = list.new()
+    result.unwrap(std.codec.encode(c, mut encoded, err))
+    let decoded = result.unwrap(std.codec.decode(c, encoded))
+    let mut reencoded: Bytes = list.new()
+    result.unwrap(std.codec.encode(c, mut reencoded, decoded))
+    assert(reencoded == encoded)
+    decoded
+}
+
+@test
+fn error_codec_round_trips_every_variant() -> Result[(), ()] {
+    match round_trip_error(Derive(Invalid)) {
+        Derive(Invalid) => {},
+        _ => fail("Derive(Invalid) did not round-trip"),
+    }
+    match round_trip_error(Derive(Capacity(Capacity(requested: 64, available: 3)))) {
+        Derive(Capacity(counts)) => assert(counts.requested == 64 && counts.available == 3),
+        _ => fail("Derive(Capacity) did not round-trip"),
+    }
+    match round_trip_error(Mac(Denied())) {
+        Mac(Denied()) => {},
+        _ => fail("Mac(Denied) did not round-trip"),
+    }
+    match round_trip_error(InvalidScope) {
+        InvalidScope => {},
+        _ => fail("InvalidScope did not round-trip"),
+    }
+    match round_trip_error(InvalidDate) {
+        InvalidDate => {},
+        _ => fail("InvalidDate did not round-trip"),
+    }
+    match round_trip_error(KeyUnavailable) {
+        KeyUnavailable => {},
+        _ => fail("KeyUnavailable did not round-trip"),
+    }
+    match round_trip_error(InvalidRequest) {
+        InvalidRequest => {},
+        _ => fail("InvalidRequest did not round-trip"),
+    }
+    match round_trip_error(MissingChecksum) {
+        MissingChecksum => {},
+        _ => fail("MissingChecksum did not round-trip"),
+    }
+    match round_trip_error(InvalidExpiry) {
+        InvalidExpiry => {},
+        _ => fail("InvalidExpiry did not round-trip"),
+    }
+    match round_trip_error(NoSpace) {
+        NoSpace => {},
+        _ => fail("NoSpace did not round-trip"),
+    }
+    Ok(())
+}
