@@ -10,13 +10,13 @@ const GRACE_MS: u64 = 900000
 
 const MAX_EXPIRES: u64 = 604800
 
-pub type DeriveKey = fn(Secret, Bytes, Bytes, String) -> Result[Secret, SecretError]
+pub type DeriveKey = fn(Secret[Bytes], Bytes, Bytes, String) -> Result[Secret[Bytes], SecretError]
 
-pub type ShareKey = fn(Secret) -> Secret noalloc
+pub type ShareKey = fn(Secret[Bytes]) -> Secret[Bytes] noalloc
 
-pub type Hmac = fn(Secret, Bytes) -> Result[Inline[u8, 32], MacError] noalloc
+pub type Hmac = fn(Secret[Bytes], Bytes) -> Result[Inline[u8, 32], MacError] noalloc
 
-pub type VerifyMac = fn(Secret, Bytes, Bytes) -> Result[bool, MacError] noalloc
+pub type VerifyMac = fn(Secret[Bytes], Bytes, Bytes) -> Result[bool, MacError] noalloc
 
 /// Operations supplied by the caller that holds the sealed keys.
 pub type KeyOps: send {
@@ -28,7 +28,7 @@ pub type KeyOps: send {
 type Daily: send {
     day: u64,
     date: Inline[u8, 8],
-    key: Secret,
+    key: Secret[Bytes],
     scope: Arc[Bytes]
 }
 
@@ -39,7 +39,7 @@ pub opaque type SigningKeys: send {
 }
 
 pub opaque type Signer: send {
-    root: Secret,
+    root: Secret[Bytes],
     aws_region: String,
     service: String,
     keys: SigningKeys,
@@ -150,11 +150,11 @@ pub fn write_date(mut out: Bytes, ms: u64) -> Result[(), Error] {
 
 fn derive(
     derive_key: DeriveKey,
-    key: Secret,
+    key: Secret[Bytes],
     prefix: Bytes,
     data: Bytes,
     uses: String,
-) -> Result[Secret, Error] {
+) -> Result[Secret[Bytes], Error] {
     match derive_key(key, prefix, data, uses) {
         Ok(k) => Ok(take k),
         Error(err) => Error(Derive(err)),
@@ -175,11 +175,11 @@ fn valid_scope(part: String) -> bool noalloc {
 
 fn scope_key(
     derive_key: DeriveKey,
-    root: Secret,
+    root: Secret[Bytes],
     date: Bytes,
     region_bytes: Bytes,
     service_bytes: Bytes,
-) -> Result[Secret, Error] {
+) -> Result[Secret[Bytes], Error] {
     let empty = string.as_bytes("")
     let k_date = derive(derive_key, root, string.as_bytes("AWS4"), date, "kdf")?
     let k_region = derive(derive_key, k_date, empty, region_bytes, "kdf")?
@@ -191,12 +191,12 @@ fn scope_key(
 /// scope names `date` (YYYYMMDD), `aws_region` and `service`. The key is
 /// sealed for MAC use only.
 pub fn scope_signing_key(
-    root: Secret,
+    root: Secret[Bytes],
     date: String,
     aws_region: String,
     service: String,
     derive_key: DeriveKey,
-) -> Result[Secret, Error] {
+) -> Result[Secret[Bytes], Error] {
     if string.byte_len(date) != 8 || !valid_scope(aws_region) || !valid_scope(service) {
         return Error(InvalidScope)
     }
@@ -216,7 +216,7 @@ pub fn scope_signing_key(
 
 fn day_key(
     derive_key: DeriveKey,
-    root: Secret,
+    root: Secret[Bytes],
     aws_region: String,
     service: String,
     day: u64,
@@ -246,7 +246,7 @@ fn in_grace(ms: u64) -> bool noalloc {
 /// UTC minutes of the day it also derives yesterday's key.
 pub fn open(
     now_ms: u64,
-    take root: Secret,
+    take root: Secret[Bytes],
     take aws_region: String,
     take service: String,
     take ops: KeyOps,
@@ -340,7 +340,7 @@ fn select(
     }
 }
 
-fn mac(hmac: Hmac, key: Secret, data: Bytes) -> Result[Inline[u8, 32], Error] noalloc {
+fn mac(hmac: Hmac, key: Secret[Bytes], data: Bytes) -> Result[Inline[u8, 32], Error] noalloc {
     match hmac(key, data) {
         Ok(tag) => Ok(tag),
         Error(err) => Error(Mac(err)),
@@ -693,7 +693,7 @@ pub fn authorize(
 /// and applies any service-specific policy for unsigned payloads.
 pub fn verify(
     credential_scope: String,
-    signing_key: Secret,
+    signing_key: Secret[Bytes],
     method: String,
     raw_target: String,
     fields: Map[String, String],
