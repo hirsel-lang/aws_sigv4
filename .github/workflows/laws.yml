@@ -22,7 +22,13 @@ jobs:
     with:
       required: |-
         hirsel.ai/aws_sigv4@1/laws/aws_canonical_request_vectors
-      floors: '{".":6}'
+        hirsel.ai/aws_sigv4@1/laws/aws_signatures_and_key_rotation
+        hirsel.ai/aws_sigv4@1/laws/botocore_signer_cases
+        hirsel.ai/aws_sigv4@1/laws/error_codec_round_trips_every_variant
+        hirsel.ai/aws_sigv4@1/laws/presign_binds_signed_headers_and_explicit_time
+        hirsel.ai/aws_sigv4@1/laws/presigned_urls
+        hirsel.ai/aws_sigv4@1/laws/verify_canonical_equivalence
+      floors: '{".":7}'
       corpus: |-
         . --exact hirsel.ai/aws_sigv4@1/laws/aws_canonical_request_vectors
       corpus-required: |-

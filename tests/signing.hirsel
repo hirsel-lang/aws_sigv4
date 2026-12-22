@@ -770,6 +770,72 @@ fn aws_canonical_request_vectors() -> Result[(), ()] {
     }
 }
 
+// The applicable cases of botocore 68dc87f17df7e9645bd73eb81db04c4b956ec865,
+// tests/unit/auth/test_signers.py: TestS3SigV4Auth.test_query_string_params_in_urls,
+// TestSigV4.test_canonical_query_string and TestSigV4Presign.test_s3_sigv4_presign.
+// NOTICES.md names the cases that do not apply and why.
+@test
+fn botocore_signer_cases() -> Result[(), ()] {
+    let mut out: Bytes = list.with_capacity(1024)
+    for (
+        uri,
+        query,
+        canonical,
+    ) in [
+        (
+            "/bucket",
+            "marker=%C3%A4%C3%B6%C3%BC-01.txt&prefix",
+            "GET\n/bucket\nmarker=%C3%A4%C3%B6%C3%BC-01.txt&prefix=\nhost:example.amazonaws.com\n",
+        ),
+        (
+            "/2013-01-01/search",
+            "format=sdk&pretty=true&q.options=%7B%22defaultOperator%22%3A%20%22and%22%2C%20%22fields%22%3A%5B%22directors%5E10%22%5D%7D&q=George%20Lucas",
+            "GET\n/2013-01-01/search\nformat=sdk&pretty=true&q=George%20Lucas&q.options=%7B%22defaultOperator%22%3A%20%22and%22%2C%20%22fields%22%3A%5B%22directors%5E10%22%5D%7D\nhost:example.amazonaws.com\n",
+        ),
+    ] {
+        list.clear(mut out)
+        result
+            .unwrap(aws_sigv4.canonical_request(
+            mut out,
+            "GET",
+            uri,
+            string.as_bytes(query),
+            [field("host", "example.amazonaws.com")],
+            Sha256(sha256.hash(b"")),
+            None,
+        ))
+        if !list.starts_with(out, string.as_bytes(canonical)) {
+            fail(clone(uri))
+        }
+    }
+    let at = 1388534400000u64
+    let root = result.unwrap(secret.seal(string.into_bytes("secret_key"), "kdf"))
+    let signer = result.unwrap(aws_sigv4.open(at, take root, "myregion", "myservice", key_ops()))
+    let mut scratch: Bytes = list.with_capacity(1024)
+    result
+        .unwrap(aws_sigv4.presign(
+        aws_sigv4.share_keys(signer),
+        mut out,
+        mut scratch,
+        at,
+        "access_key",
+        aws_sigv4.Presign(
+            method: Get,
+            origin: "https://s3.us-west-2.amazonaws.com",
+            uri: "/mybucket/keyname/.bar",
+            query: "",
+            expires: 60,
+            token: "",
+            headers: list.new(),
+        ),
+    ))
+    assert(
+        out
+            == b"https://s3.us-west-2.amazonaws.com/mybucket/keyname/.bar?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=access_key%2F20140101%2Fmyregion%2Fmyservice%2Faws4_request&X-Amz-Date=20140101T000000Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host&X-Amz-Signature=ac1b8b9e47e8685c5c963d75e35e8741d55251cd955239cc1efad4dc7201db66",
+    )
+    Ok(())
+}
+
 @test
 fn verify_canonical_equivalence() -> Result[(), ()] {
     let root = result
