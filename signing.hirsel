@@ -387,13 +387,13 @@ fn append_digest(mut out: Bytes, digest: Inline[u8, 32]) -> Result[(), Error] {
     if list.capacity(out) - list.len(out) < 64 {
         return Error(NoSpace)
     }
-    std.hex.append_from(
-        mut out,
-        32,
-        scoped fn(i: u64) -> u8 {
-            digest[i]
-        },
-    )
+    let start = list.len(out)
+    list.fill(mut out, 64, 0)
+    for i in 0u64 .. 32 {
+        let (hi, lo) = std.hex.encode_byte(digest[i], false)
+        out[start + 2 * i] = hi
+        out[start + 2 * i + 1] = lo
+    }
     Ok(())
 }
 
@@ -548,7 +548,7 @@ fn canonical_field(mut out: Bytes, name: Bytes, value: Bytes) -> Result[(), Erro
 /// Appends the canonical request for an AWS-encoded URI and query. Query pairs
 /// sort by encoded name and then value. Fields must be ordered by lowercase
 /// name and coalesced. Provide the Host field or supply it via presigned_host.
-pub fn canonical_request(
+fn canonical_request_checked(
     mut out: Bytes,
     method: String,
     uri: String,
@@ -556,6 +556,7 @@ pub fn canonical_request(
     headers: List[std.http_client.Header],
     payload: Payload,
     presigned_host: Option[View[String]],
+    expected_date: Option[Inline[u8, 16]],
 ) -> Result[(), Error] {
     request_line(mut out, method, uri, query)?
     let host_at = match presigned_host {
@@ -564,6 +565,10 @@ pub fn canonical_request(
     }
     let mut has_host = false
     let mut has_checksum = false
+    let mut has_date = match expected_date {
+        Some(_) => false,
+        None => true,
+    }
     for i in 0u64 .. list.len(headers) {
         if let Some(host) = presigned_host {
             if host_at == Some(i) {
@@ -581,6 +586,10 @@ pub fn canonical_request(
         }
         if std.http1.equal_ascii(name, b"host") {
             has_host = std.http.valid_authority(std.http1.trim_ows(value))
+        } else if std.http1.equal_ascii(name, b"x-amz-date") {
+            if let Some(date) = expected_date {
+                has_date = std.http1.trim_ows(value) == bytebuf.view_inline(date, 0, 16)
+            }
         } else if std.http1.equal_ascii(name, b"x-amz-checksum-crc32c")
             || std.http1.equal_ascii(name, b"x-amz-checksum-crc64nvme") {
             has_checksum = has_checksum || list.len(std.http1.trim_ows(value)) != 0
@@ -597,6 +606,9 @@ pub fn canonical_request(
     } else if !has_host {
         return Error(InvalidRequest)
     }
+    if !has_date {
+        return Error(InvalidRequest)
+    }
     if let Plaintext = payload {
         if !has_checksum {
             return Error(MissingChecksum)
@@ -609,6 +621,27 @@ pub fn canonical_request(
         Sha256(digest) => append_digest(mut out, digest),
         Tls | Plaintext => text(mut out, "UNSIGNED-PAYLOAD"),
     }
+}
+
+pub fn canonical_request(
+    mut out: Bytes,
+    method: String,
+    uri: String,
+    query: Bytes,
+    headers: List[std.http_client.Header],
+    payload: Payload,
+    presigned_host: Option[View[String]],
+) -> Result[(), Error] {
+    canonical_request_checked(
+        mut out,
+        method,
+        uri,
+        query,
+        headers,
+        payload,
+        presigned_host,
+        None,
+    )
 }
 
 fn access_key_id(access_key: String) -> Result[(), Error] noalloc {
@@ -663,20 +696,8 @@ pub fn authorize(
     }
     access_key_id(access_key)?
     let date = amz_date(day.date, timestamp_ms)
-    let mut has_date = false
-    for h in r.headers {
-        if std.http1.equal_ascii(string.as_bytes(h.name), b"x-amz-date") {
-            let Public(value) = h.value else {
-                return Error(InvalidRequest)
-            }
-            has_date = std.http1.trim_ows(value) == bytebuf.view_inline(date, 0, 16)
-        }
-    }
-    if !has_date {
-        return Error(InvalidRequest)
-    }
     list.clear(mut scratch)
-    canonical_request(
+    canonical_request_checked(
         mut scratch,
         r.method,
         r.uri,
@@ -684,6 +705,7 @@ pub fn authorize(
         r.headers,
         r.payload,
         None,
+        Some(date),
     )?
     let signature = signed(keys.hmac, day, date, mut scratch)?
     list.clear(mut out)
