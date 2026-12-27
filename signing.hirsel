@@ -369,6 +369,16 @@ fn append(mut out: Bytes, data: Bytes) -> Result[(), Error] {
     Ok(())
 }
 
+fn append_lower(mut out: Bytes, data: Bytes) -> Result[(), Error] {
+    if list.len(data) > list.capacity(out) - list.len(out) {
+        return Error(NoSpace)
+    }
+    for c in data {
+        list.push(mut out, int.to_ascii_lower(c))
+    }
+    Ok(())
+}
+
 fn text(mut out: Bytes, data: String) -> Result[(), Error] {
     append(mut out, string.as_bytes(data))
 }
@@ -501,16 +511,15 @@ fn compare_names(a: Bytes, b: Bytes) -> Order noalloc {
 }
 
 fn canonical_field(mut out: Bytes, name: Bytes, value: Bytes) -> Result[(), Error] {
-    for c in name {
-        byte(mut out, int.to_ascii_lower(c))?
-    }
+    append_lower(mut out, name)?
     text(mut out, ":")?
     // Trim leading/trailing whitespace and collapse interior spaces and tabs.
     let mut start = 0u64
     let mut count = 0u64
     let mut wrote = false
-    for j in 0u64 .. list.len(value) {
-        if value[j] == 9 || value[j] == 32 {
+    let mut j = 0u64
+    for c in value {
+        if c == 9 || c == 32 {
             if count != 0 {
                 if wrote {
                     text(mut out, " ")?
@@ -525,6 +534,7 @@ fn canonical_field(mut out: Bytes, name: Bytes, value: Bytes) -> Result[(), Erro
             }
             count += 1
         }
+        j += 1
     }
     if count != 0 {
         if wrote {
@@ -922,13 +932,13 @@ fn signed_headers(
             if separate {
                 header_separator(mut out, escape)?
             }
-            for c in string.as_bytes(headers[i].name) {
-                let b = int.to_ascii_lower(c)
-                if escape {
-                    encoded_byte(mut out, b)?
-                } else {
-                    byte(mut out, b)?
+            let name = string.as_bytes(headers[i].name)
+            if escape {
+                for c in name {
+                    encoded_byte(mut out, int.to_ascii_lower(c))?
                 }
+            } else {
+                append_lower(mut out, name)?
             }
             separate = true
         }
