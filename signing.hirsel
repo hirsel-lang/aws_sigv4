@@ -545,9 +545,8 @@ fn canonical_field(mut out: Bytes, name: Bytes, value: Bytes) -> Result[(), Erro
     text(mut out, "\n")
 }
 
-/// Appends the canonical request for an AWS-encoded URI and query. Query pairs
-/// sort by encoded name and then value. Fields must be ordered by lowercase
-/// name and coalesced. Provide the Host field or supply it via presigned_host.
+// canonical_request, which also refuses fields whose x-amz-date is not
+// `expected_date` when there is one.
 fn canonical_request_checked(
     mut out: Bytes,
     method: String,
@@ -623,6 +622,9 @@ fn canonical_request_checked(
     }
 }
 
+/// Appends the canonical request for an AWS-encoded URI and query. Query pairs
+/// sort by encoded name and then value. Fields must be ordered by lowercase
+/// name and coalesced. Provide the Host field or supply it via presigned_host.
 pub fn canonical_request(
     mut out: Bytes,
     method: String,
@@ -632,16 +634,7 @@ pub fn canonical_request(
     payload: Payload,
     presigned_host: Option[View[String]],
 ) -> Result[(), Error] {
-    canonical_request_checked(
-        mut out,
-        method,
-        uri,
-        query,
-        headers,
-        payload,
-        presigned_host,
-        None,
-    )
+    canonical_request_checked(mut out, method, uri, query, headers, payload, presigned_host, None)
 }
 
 fn access_key_id(access_key: String) -> Result[(), Error] noalloc {
