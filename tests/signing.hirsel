@@ -197,7 +197,18 @@ fn aws_signatures_and_key_rotation_holds() -> bool {
         request(true, true, false),
     ) {
         Error(MissingChecksum) => {},
-        _ => return false,
+        Ok(..)
+            | Error(
+                aws_sigv4.Derive(..)
+                    | aws_sigv4.Mac(..)
+                    | aws_sigv4.InvalidScope
+                    | aws_sigv4.InvalidDate
+                    | aws_sigv4.KeyUnavailable
+                    | aws_sigv4.InvalidRequest
+                    | aws_sigv4.MissingChecksum
+                    | aws_sigv4.InvalidExpiry
+                    | aws_sigv4.NoSpace,
+            ) => return false,
     }
     let data = string.as_bytes("test next daily key")
     result.unwrap(aws_sigv4.refresh(mut signer, MIDNIGHT - 1))
@@ -207,7 +218,18 @@ fn aws_signatures_and_key_rotation_holds() -> bool {
     }
     match aws_sigv4.sign(before, MIDNIGHT - 1, MIDNIGHT, data) {
         Error(KeyUnavailable) => {},
-        _ => return false,
+        Ok(..)
+            | Error(
+                aws_sigv4.Derive(..)
+                    | aws_sigv4.Mac(..)
+                    | aws_sigv4.InvalidScope
+                    | aws_sigv4.InvalidDate
+                    | aws_sigv4.KeyUnavailable
+                    | aws_sigv4.InvalidRequest
+                    | aws_sigv4.MissingChecksum
+                    | aws_sigv4.InvalidExpiry
+                    | aws_sigv4.NoSpace,
+            ) => return false,
     }
     result.unwrap(aws_sigv4.refresh(mut signer, MIDNIGHT))
     let next = aws_sigv4.share_keys(signer)
@@ -260,11 +282,33 @@ fn aws_signatures_and_key_rotation_holds() -> bool {
     let expired = aws_sigv4.share_keys(signer)
     let stale_refused = match aws_sigv4.sign(next, GRACE_END, SIGNED_AT, data) {
         Error(KeyUnavailable) => true,
-        _ => false,
+        Ok(..)
+            | Error(
+                aws_sigv4.Derive(..)
+                    | aws_sigv4.Mac(..)
+                    | aws_sigv4.InvalidScope
+                    | aws_sigv4.InvalidDate
+                    | aws_sigv4.KeyUnavailable
+                    | aws_sigv4.InvalidRequest
+                    | aws_sigv4.MissingChecksum
+                    | aws_sigv4.InvalidExpiry
+                    | aws_sigv4.NoSpace,
+            ) => false,
     }
     let old_refused = match aws_sigv4.sign(expired, GRACE_END, SIGNED_AT, data) {
         Error(KeyUnavailable) => true,
-        _ => false,
+        Ok(..)
+            | Error(
+                aws_sigv4.Derive(..)
+                    | aws_sigv4.Mac(..)
+                    | aws_sigv4.InvalidScope
+                    | aws_sigv4.InvalidDate
+                    | aws_sigv4.KeyUnavailable
+                    | aws_sigv4.InvalidRequest
+                    | aws_sigv4.MissingChecksum
+                    | aws_sigv4.InvalidExpiry
+                    | aws_sigv4.NoSpace,
+            ) => false,
     }
     stale_refused && old_refused
 }
@@ -345,7 +389,18 @@ fn presigned_urls_holds() -> bool {
     for expires in [0u64, 604801u64] {
         match presign(keys, Get, "/test.txt", "", expires, "", mut scratch, mut out) {
             Error(InvalidExpiry) => {},
-            _ => return false,
+            Ok(..)
+                | Error(
+                    aws_sigv4.Derive(..)
+                        | aws_sigv4.Mac(..)
+                        | aws_sigv4.InvalidScope
+                        | aws_sigv4.InvalidDate
+                        | aws_sigv4.KeyUnavailable
+                        | aws_sigv4.InvalidRequest
+                        | aws_sigv4.MissingChecksum
+                        | aws_sigv4.InvalidExpiry
+                        | aws_sigv4.NoSpace,
+                ) => return false,
         }
     }
     true
@@ -766,7 +821,18 @@ fn aws_canonical_request_vectors() -> Result[(), ()] {
         folded,
     ) {
         Error(InvalidRequest) => Ok(()),
-        _ => Error(()),
+        Ok(..)
+            | Error(
+                aws_sigv4.Derive(..)
+                    | aws_sigv4.Mac(..)
+                    | aws_sigv4.InvalidScope
+                    | aws_sigv4.InvalidDate
+                    | aws_sigv4.KeyUnavailable
+                    | aws_sigv4.InvalidRequest
+                    | aws_sigv4.MissingChecksum
+                    | aws_sigv4.InvalidExpiry
+                    | aws_sigv4.NoSpace,
+            ) => Error(()),
     }
 }
 
@@ -948,7 +1014,18 @@ fn presign_binds_signed_headers_and_explicit_time() -> Result[(), ()] {
         req,
     ) {
         Error(KeyUnavailable) => {},
-        _ => fail("presign accepted a timestamp outside the cached UTC day"),
+        Ok(..)
+            | Error(
+                aws_sigv4.Derive(..)
+                    | aws_sigv4.Mac(..)
+                    | aws_sigv4.InvalidScope
+                    | aws_sigv4.InvalidDate
+                    | aws_sigv4.KeyUnavailable
+                    | aws_sigv4.InvalidRequest
+                    | aws_sigv4.MissingChecksum
+                    | aws_sigv4.InvalidExpiry
+                    | aws_sigv4.NoSpace,
+            ) => fail("presign accepted a timestamp outside the cached UTC day"),
     }
     for name in ["host", "Content-Type", "content-length", "a-before-length"] {
         list.push(mut req.headers, field(name, "refused"))
@@ -961,7 +1038,18 @@ fn presign_binds_signed_headers_and_explicit_time() -> Result[(), ()] {
             req,
         ) {
             Error(InvalidRequest) => {},
-            _ => fail("presign accepted an invalid signed header list"),
+            Ok(..)
+                | Error(
+                    aws_sigv4.Derive(..)
+                        | aws_sigv4.Mac(..)
+                        | aws_sigv4.InvalidScope
+                        | aws_sigv4.InvalidDate
+                        | aws_sigv4.KeyUnavailable
+                        | aws_sigv4.InvalidRequest
+                        | aws_sigv4.MissingChecksum
+                        | aws_sigv4.InvalidExpiry
+                        | aws_sigv4.NoSpace,
+                ) => fail("presign accepted an invalid signed header list"),
         }
         let _ = list.pop(mut req.headers)
     }
@@ -975,7 +1063,18 @@ fn presign_binds_signed_headers_and_explicit_time() -> Result[(), ()] {
     )
     match aws_sigv4.presign(keys, mut out, mut scratch, PRESIGNED_AT, "AKIAIOSFODNN7EXAMPLE", req) {
         Error(InvalidRequest) => {},
-        _ => fail("presign accepted a protected header"),
+        Ok(..)
+            | Error(
+                aws_sigv4.Derive(..)
+                    | aws_sigv4.Mac(..)
+                    | aws_sigv4.InvalidScope
+                    | aws_sigv4.InvalidDate
+                    | aws_sigv4.KeyUnavailable
+                    | aws_sigv4.InvalidRequest
+                    | aws_sigv4.MissingChecksum
+                    | aws_sigv4.InvalidExpiry
+                    | aws_sigv4.NoSpace,
+            ) => fail("presign accepted a protected header"),
     }
     Ok(())
 }
@@ -995,43 +1094,115 @@ fn round_trip_error(err: aws_sigv4.Error) -> aws_sigv4.Error {
 fn error_codec_round_trips_every_variant() -> Result[(), ()] {
     match round_trip_error(Derive(Invalid)) {
         Derive(Invalid) => {},
-        _ => fail("Derive(Invalid) did not round-trip"),
+        aws_sigv4.Derive(Invalid | Capacity(..))
+            | aws_sigv4.Mac(..)
+            | aws_sigv4.InvalidScope
+            | aws_sigv4.InvalidDate
+            | aws_sigv4.KeyUnavailable
+            | aws_sigv4.InvalidRequest
+            | aws_sigv4.MissingChecksum
+            | aws_sigv4.InvalidExpiry
+            | aws_sigv4.NoSpace => fail("Derive(Invalid) did not round-trip"),
     }
     match round_trip_error(Derive(Capacity(Capacity(requested: 64, available: 3)))) {
         Derive(Capacity(counts)) => assert(counts.requested == 64 && counts.available == 3),
-        _ => fail("Derive(Capacity) did not round-trip"),
+        aws_sigv4.Derive(Invalid | Capacity(..))
+            | aws_sigv4.Mac(..)
+            | aws_sigv4.InvalidScope
+            | aws_sigv4.InvalidDate
+            | aws_sigv4.KeyUnavailable
+            | aws_sigv4.InvalidRequest
+            | aws_sigv4.MissingChecksum
+            | aws_sigv4.InvalidExpiry
+            | aws_sigv4.NoSpace => fail("Derive(Capacity) did not round-trip"),
     }
     match round_trip_error(Mac(Denied())) {
         Mac(Denied()) => {},
-        _ => fail("Mac(Denied) did not round-trip"),
+        aws_sigv4.Derive(..)
+            | aws_sigv4.InvalidScope
+            | aws_sigv4.InvalidDate
+            | aws_sigv4.KeyUnavailable
+            | aws_sigv4.InvalidRequest
+            | aws_sigv4.MissingChecksum
+            | aws_sigv4.InvalidExpiry
+            | aws_sigv4.NoSpace => fail("Mac(Denied) did not round-trip"),
     }
     match round_trip_error(InvalidScope) {
         InvalidScope => {},
-        _ => fail("InvalidScope did not round-trip"),
+        aws_sigv4.Derive(..)
+            | aws_sigv4.Mac(..)
+            | aws_sigv4.InvalidDate
+            | aws_sigv4.KeyUnavailable
+            | aws_sigv4.InvalidRequest
+            | aws_sigv4.MissingChecksum
+            | aws_sigv4.InvalidExpiry
+            | aws_sigv4.NoSpace => fail("InvalidScope did not round-trip"),
     }
     match round_trip_error(InvalidDate) {
         InvalidDate => {},
-        _ => fail("InvalidDate did not round-trip"),
+        aws_sigv4.Derive(..)
+            | aws_sigv4.Mac(..)
+            | aws_sigv4.InvalidScope
+            | aws_sigv4.KeyUnavailable
+            | aws_sigv4.InvalidRequest
+            | aws_sigv4.MissingChecksum
+            | aws_sigv4.InvalidExpiry
+            | aws_sigv4.NoSpace => fail("InvalidDate did not round-trip"),
     }
     match round_trip_error(KeyUnavailable) {
         KeyUnavailable => {},
-        _ => fail("KeyUnavailable did not round-trip"),
+        aws_sigv4.Derive(..)
+            | aws_sigv4.Mac(..)
+            | aws_sigv4.InvalidScope
+            | aws_sigv4.InvalidDate
+            | aws_sigv4.InvalidRequest
+            | aws_sigv4.MissingChecksum
+            | aws_sigv4.InvalidExpiry
+            | aws_sigv4.NoSpace => fail("KeyUnavailable did not round-trip"),
     }
     match round_trip_error(InvalidRequest) {
         InvalidRequest => {},
-        _ => fail("InvalidRequest did not round-trip"),
+        aws_sigv4.Derive(..)
+            | aws_sigv4.Mac(..)
+            | aws_sigv4.InvalidScope
+            | aws_sigv4.InvalidDate
+            | aws_sigv4.KeyUnavailable
+            | aws_sigv4.MissingChecksum
+            | aws_sigv4.InvalidExpiry
+            | aws_sigv4.NoSpace => fail("InvalidRequest did not round-trip"),
     }
     match round_trip_error(MissingChecksum) {
         MissingChecksum => {},
-        _ => fail("MissingChecksum did not round-trip"),
+        aws_sigv4.Derive(..)
+            | aws_sigv4.Mac(..)
+            | aws_sigv4.InvalidScope
+            | aws_sigv4.InvalidDate
+            | aws_sigv4.KeyUnavailable
+            | aws_sigv4.InvalidRequest
+            | aws_sigv4.InvalidExpiry
+            | aws_sigv4.NoSpace => fail("MissingChecksum did not round-trip"),
     }
     match round_trip_error(InvalidExpiry) {
         InvalidExpiry => {},
-        _ => fail("InvalidExpiry did not round-trip"),
+        aws_sigv4.Derive(..)
+            | aws_sigv4.Mac(..)
+            | aws_sigv4.InvalidScope
+            | aws_sigv4.InvalidDate
+            | aws_sigv4.KeyUnavailable
+            | aws_sigv4.InvalidRequest
+            | aws_sigv4.MissingChecksum
+            | aws_sigv4.NoSpace => fail("InvalidExpiry did not round-trip"),
     }
     match round_trip_error(NoSpace) {
         NoSpace => {},
-        _ => fail("NoSpace did not round-trip"),
+        aws_sigv4.Derive(..)
+            | aws_sigv4.Mac(..)
+            | aws_sigv4.InvalidScope
+            | aws_sigv4.InvalidDate
+            | aws_sigv4.KeyUnavailable
+            | aws_sigv4.InvalidRequest
+            | aws_sigv4.MissingChecksum
+            | aws_sigv4.InvalidExpiry => fail("NoSpace did not round-trip"),
     }
     Ok(())
 }

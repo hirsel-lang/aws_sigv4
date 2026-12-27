@@ -336,7 +336,7 @@ fn select(
     }
     match view keys.yesterday {
         Some(k) if k.day == day => Some(k),
-        _ => None,
+        None | Some(..) => None,
     }
 }
 
@@ -607,7 +607,7 @@ pub fn canonical_request(
     text(mut out, "\n")?
     match payload {
         Sha256(digest) => append_digest(mut out, digest),
-        _ => text(mut out, "UNSIGNED-PAYLOAD"),
+        Tls | Plaintext => text(mut out, "UNSIGNED-PAYLOAD"),
     }
 }
 
