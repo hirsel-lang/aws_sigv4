@@ -551,6 +551,19 @@ fn query_order(
     )
 }
 
+fn append_query_pair(mut out: Bytes, query: Bytes, ks: u64, ke: u64, vs: u64, ve: u64, sep: bool) {
+    if sep {
+        list.push(mut out, b'&')
+    }
+    if ke > ks {
+        list.append(mut out, list.slice(query, ks, ke))
+    }
+    list.push(mut out, b'=')
+    if ve > vs {
+        list.append(mut out, list.slice(query, vs, ve))
+    }
+}
+
 fn canonical_query(mut out: Bytes, query: Bytes) -> Result[(), Error] {
     if list.len(query) == 0 {
         return Ok(())
@@ -592,16 +605,7 @@ fn canonical_query(mut out: Bytes, query: Bytes) -> Result[(), Error] {
         if list.capacity(out) - list.len(out) < need {
             return Error(NoSpace)
         }
-        if has_prev {
-            list.push(mut out, b'&')
-        }
-        if key.end > key.start {
-            list.append(mut out, list.slice(query, key.start, key.end))
-        }
-        list.push(mut out, b'=')
-        if value.end > value.start {
-            list.append(mut out, list.slice(query, value.start, value.end))
-        }
+        append_query_pair(mut out, query, key.start, key.end, value.start, value.end, has_prev)
         prev_ks = key.start
         prev_ke = key.end
         prev_vs = value.start
@@ -671,16 +675,7 @@ fn sort_query(mut out: Bytes, query: Bytes) -> Result[(), Error] {
         )
         for i in 0u64 .. n {
             let (key, value) = pairs[i]
-            if i != 0 {
-                list.push(mut out, b'&')
-            }
-            if key.end > key.start {
-                list.append(mut out, list.slice(query, key.start, key.end))
-            }
-            list.push(mut out, b'=')
-            if value.end > value.start {
-                list.append(mut out, list.slice(query, value.start, value.end))
-            }
+            append_query_pair(mut out, query, key.start, key.end, value.start, value.end, i != 0)
         }
         return Ok(())
     }
@@ -727,48 +722,25 @@ fn sort_query(mut out: Bytes, query: Bytes) -> Result[(), Error] {
         }
     }
     for i in 0u64 .. count {
-        if i != 0 {
-            list.push(mut out, b'&')
-        }
-        if ke[i] > ks[i] {
-            list.append(mut out, list.slice(query, ks[i], ke[i]))
-        }
-        list.push(mut out, b'=')
-        if ve[i] > vs[i] {
-            list.append(mut out, list.slice(query, vs[i], ve[i]))
-        }
+        append_query_pair(mut out, query, ks[i], ke[i], vs[i], ve[i], i != 0)
     }
     Ok(())
 }
 
-fn valid_uri(uri: Bytes) -> bool noalloc {
-    let n = list.len(uri)
-    if n == 0 || uri[0] != b'/' {
-        return false
-    }
-    let mut i = 1u64
-    if n - i >= 32 {
-        let v_33: Simd[u8, 32] = simd.splat(33)
-        let v_q: Simd[u8, 32] = simd.splat(b'?')
-        let v_hash: Simd[u8, 32] = simd.splat(b'#')
-        let v_127: Simd[u8, 32] = simd.splat(127)
-        while n - i >= 32 {
-            let v: Simd[u8, 32] = list.lanes(uri, i)
-            let bad = simd.lt(v, v_33) | simd.eq(v, v_q) | simd.eq(v, v_hash) | simd.eq(v, v_127)
-            if simd.any(bad) {
-                return false
-            }
-            i += 32
-        }
-    }
+fn valid_target_bytes(data: Bytes, start: u64, forbid: u8) -> bool noalloc {
+    let n = list.len(data)
+    let mut i = start
     if n - i >= 16 {
         let v_33: Simd[u8, 16] = simd.splat(33)
-        let v_q: Simd[u8, 16] = simd.splat(b'?')
+        let v_forbid: Simd[u8, 16] = simd.splat(forbid)
         let v_hash: Simd[u8, 16] = simd.splat(b'#')
         let v_127: Simd[u8, 16] = simd.splat(127)
         while n - i >= 16 {
-            let v: Simd[u8, 16] = list.lanes(uri, i)
-            let bad = simd.lt(v, v_33) | simd.eq(v, v_q) | simd.eq(v, v_hash) | simd.eq(v, v_127)
+            let v: Simd[u8, 16] = list.lanes(data, i)
+            let bad = simd.lt(v, v_33)
+                | simd.eq(v, v_forbid)
+                | simd.eq(v, v_hash)
+                | simd.eq(v, v_127)
             if simd.any(bad) {
                 return false
             }
@@ -776,47 +748,8 @@ fn valid_uri(uri: Bytes) -> bool noalloc {
         }
     }
     while i < n {
-        let c = uri[i]
-        if c <= 32 || c == b'?' || c == b'#' || c == 127 {
-            return false
-        }
-        i += 1
-    }
-    true
-}
-
-fn valid_query(query: Bytes) -> bool noalloc {
-    let n = list.len(query)
-    let mut i = 0u64
-    if n >= 32 {
-        let v_33: Simd[u8, 32] = simd.splat(33)
-        let v_hash: Simd[u8, 32] = simd.splat(b'#')
-        let v_127: Simd[u8, 32] = simd.splat(127)
-        while n - i >= 32 {
-            let v: Simd[u8, 32] = list.lanes(query, i)
-            let bad = simd.lt(v, v_33) | simd.eq(v, v_hash) | simd.eq(v, v_127)
-            if simd.any(bad) {
-                return false
-            }
-            i += 32
-        }
-    }
-    if n - i >= 16 {
-        let v_33: Simd[u8, 16] = simd.splat(33)
-        let v_hash: Simd[u8, 16] = simd.splat(b'#')
-        let v_127: Simd[u8, 16] = simd.splat(127)
-        while n - i >= 16 {
-            let v: Simd[u8, 16] = list.lanes(query, i)
-            let bad = simd.lt(v, v_33) | simd.eq(v, v_hash) | simd.eq(v, v_127)
-            if simd.any(bad) {
-                return false
-            }
-            i += 16
-        }
-    }
-    while i < n {
-        let c = query[i]
-        if c <= 32 || c == b'#' || c == 127 {
+        let c = data[i]
+        if c <= 32 || c == forbid || c == b'#' || c == 127 {
             return false
         }
         i += 1
@@ -836,7 +769,10 @@ fn request_line(mut out: Bytes, method: String, uri: String, query: Bytes) -> Re
             return Error(InvalidRequest)
         }
     }
-    if !valid_uri(u_bytes) || !valid_query(query) {
+    if list.len(u_bytes) == 0
+        || u_bytes[0] != b'/'
+        || !valid_target_bytes(u_bytes, 1, b'?')
+        || !valid_target_bytes(query, 0, b'#') {
         return Error(InvalidRequest)
     }
     if list.capacity(out) - list.len(out) < list.len(m_bytes) + list.len(u_bytes) + 2 {
@@ -967,64 +903,6 @@ fn write_field_value(mut out: Bytes, value: Bytes) -> Result[u64, Error] {
     let mut run_start = lo
     let mut j = lo
     let mut prev_sp = false
-    if hi - j >= 32 {
-        let v_32: Simd[u8, 32] = simd.splat(32)
-        let v_127: Simd[u8, 32] = simd.splat(127)
-        let v_9: Simd[u8, 32] = simd.splat(9)
-        while hi - j >= 32 {
-            let chunk: Simd[u8, 32] = list.lanes(value, j)
-            let bad_mask = simd.bitmask(simd.lt(chunk, v_32) | simd.eq(chunk, v_127))
-            let sp_mask = simd.bitmask(simd.eq(chunk, v_32))
-            if bad_mask != 0 {
-                let tab_mask = simd.bitmask(simd.eq(chunk, v_9))
-                if (bad_mask & (tab_mask ^ 0xffffffffu64)) != 0 {
-                    return Error(InvalidRequest)
-                }
-            }
-            let ws_mask = sp_mask | bad_mask
-            let dup_ws = ws_mask & (ws_mask >> 1)
-            let cross = if prev_sp {
-                ws_mask & 1u64
-            } else {
-                0u64
-            }
-            let trigger = bad_mask | dup_ws | cross
-            if trigger == 0 {
-                prev_sp = (sp_mask >> 31) != 0
-                j += 32
-            } else {
-                let pos = j + int.widen(int.trailing_zeros(trigger))
-                let need_sp = !(pos == j && prev_sp)
-                let chunk_len = pos - run_start
-                let need = chunk_len
-                    + (
-                        if need_sp {
-                            1u64
-                        } else {
-                            0u64
-                        }
-                    )
-                if list.capacity(out) - list.len(out) < need {
-                    if !valid_value_tail(value, pos, hi) {
-                        return Error(InvalidRequest)
-                    }
-                    return Error(NoSpace)
-                }
-                if chunk_len != 0 {
-                    list.append(mut out, list.slice(value, run_start, pos))
-                }
-                if need_sp {
-                    list.push(mut out, b' ')
-                }
-                j = pos + 1
-                while j < hi && (value[j] == 32 || value[j] == 9) {
-                    j += 1
-                }
-                run_start = j
-                prev_sp = false
-            }
-        }
-    }
     if hi - j >= 16 {
         let v_32: Simd[u8, 16] = simd.splat(32)
         let v_127: Simd[u8, 16] = simd.splat(127)
@@ -1137,66 +1015,11 @@ fn write_field_value(mut out: Bytes, value: Bytes) -> Result[u64, Error] {
 }
 
 fn write_presigned_host(mut out: Bytes, host: Bytes) -> Result[(), Error] {
-    let vn = list.len(host)
-    let mut lo = 0u64
-    while lo < vn && (host[lo] == 32 || host[lo] == 9) {
-        lo += 1
-    }
-    let mut hi = vn
-    while hi > lo && (host[hi - 1] == 32 || host[hi - 1] == 9) {
-        hi -= 1
-    }
     if list.capacity(out) - list.len(out) < 5 {
         return Error(NoSpace)
     }
     list.append(mut out, b"host:")
-    let mut run_start = lo
-    let mut j = lo
-    let mut prev_sp = false
-    while j < hi {
-        let c = host[j]
-        if c == 32 && !prev_sp {
-            prev_sp = true
-            j += 1
-        } else if c == 32 || c == 9 {
-            let need_sp = !(j > run_start && host[j - 1] == 32)
-            let chunk_len = j - run_start
-            let need = chunk_len
-                + (
-                    if need_sp {
-                        1u64
-                    } else {
-                        0u64
-                    }
-                )
-            if list.capacity(out) - list.len(out) < need {
-                return Error(NoSpace)
-            }
-            if chunk_len != 0 {
-                list.append(mut out, list.slice(host, run_start, j))
-            }
-            if need_sp {
-                list.push(mut out, b' ')
-            }
-            j += 1
-            while j < hi && (host[j] == 32 || host[j] == 9) {
-                j += 1
-            }
-            run_start = j
-            prev_sp = false
-        } else {
-            prev_sp = false
-            j += 1
-        }
-    }
-    let tail_len = hi - run_start
-    if list.capacity(out) - list.len(out) < tail_len + 1 {
-        return Error(NoSpace)
-    }
-    if tail_len != 0 {
-        list.append(mut out, list.slice(host, run_start, hi))
-    }
-    list.push(mut out, b'\n')
+    let _ = write_field_value(mut out, host)?
     Ok(())
 }
 
@@ -1226,35 +1049,63 @@ fn append_lower_unchecked(mut out: Bytes, name: Bytes) {
     }
 }
 
-fn signed_headers_unchecked(
+fn signed_headers(
     mut out: Bytes,
     headers: List[std.http_client.Header],
     host_at: Option[u64],
+    escape: bool,
     any_upper: bool,
-) {
+) -> Result[(), Error] {
     let n = list.len(headers)
     let mut separate = false
     for i in 0u64 .. n + 1 {
         if host_at == Some(i) {
-            if separate {
-                list.push(mut out, b';')
+            if escape {
+                let need = if separate {
+                    7u64
+                } else {
+                    4u64
+                }
+                if list.capacity(out) - list.len(out) < need {
+                    return Error(NoSpace)
+                }
+                if separate {
+                    list.append(mut out, b"%3Bhost")
+                } else {
+                    list.append(mut out, b"host")
+                }
+            } else {
+                if separate {
+                    list.push(mut out, b';')
+                }
+                list.append(mut out, b"host")
             }
-            list.append(mut out, b"host")
             separate = true
         }
         if i < n {
-            if separate {
-                list.push(mut out, b';')
-            }
             let name = string.as_bytes(headers[i].name)
-            if any_upper {
-                append_lower_unchecked(mut out, name)
+            if escape {
+                if separate {
+                    if list.capacity(out) - list.len(out) < 3 {
+                        return Error(NoSpace)
+                    }
+                    list.append(mut out, b"%3B")
+                }
+                encoded(mut out, name, true)?
             } else {
-                list.append(mut out, name)
+                if separate {
+                    list.push(mut out, b';')
+                }
+                if any_upper {
+                    append_lower_unchecked(mut out, name)
+                } else {
+                    list.append(mut out, name)
+                }
             }
             separate = true
         }
     }
+    Ok(())
 }
 
 // canonical_request, returning the (start, end) offsets of the signed-headers
@@ -1389,7 +1240,7 @@ fn canonical_request_checked(
     }
     list.push(mut out, b'\n')
     let sh_start = list.len(out)
-    signed_headers_unchecked(mut out, headers, host_at, any_upper)
+    signed_headers(mut out, headers, host_at, false, any_upper)?
     let sh_end = list.len(out)
     list.push(mut out, b'\n')
     match payload {
@@ -1731,8 +1582,9 @@ fn requires_signature(name: String) -> bool noalloc {
     string.starts_with(name, "x-amz-") && name != "x-amz-content-sha256"
 }
 
-// Appends data with every octet outside the SigV4 unreserved set escaped.
-fn encoded(mut out: Bytes, data: Bytes) -> Result[(), Error] {
+// Appends data with every octet outside the SigV4 unreserved set escaped,
+// optionally lowercasing ASCII letters first.
+fn encoded(mut out: Bytes, data: Bytes, lowercase: bool) -> Result[(), Error] {
     let unres = view UNRESERVED
     let hex = view HEX_UPPER
     let n = list.len(data)
@@ -1740,18 +1592,28 @@ fn encoded(mut out: Bytes, data: Bytes) -> Result[(), Error] {
     let mut run_start = 0u64
     while i < n {
         let b = data[i]
-        if unres[b] != 0 {
+        let needs_lower = lowercase && b >= b'A' && b <= b'Z'
+        if unres[b] != 0 && !needs_lower {
             i += 1
         } else {
             let run_len = i - run_start
-            if list.capacity(out) - list.len(out) < run_len + 3 {
+            let extra = if needs_lower {
+                1u64
+            } else {
+                3u64
+            }
+            if list.capacity(out) - list.len(out) < run_len + extra {
                 return Error(NoSpace)
             }
             if run_len != 0 {
                 list.append(mut out, list.slice(data, run_start, i))
             }
-            let esc: Inline[u8, 3] = [b'%', hex[int.widen(b >> 4)], hex[int.widen(b & 15)]]
-            let _ = bytebuf.append_inline(mut out, esc, 0, 3)
+            if needs_lower {
+                list.push(mut out, b + 32)
+            } else {
+                let esc: Inline[u8, 3] = [b'%', hex[int.widen(b >> 4)], hex[int.widen(b & 15)]]
+                let _ = bytebuf.append_inline(mut out, esc, 0, 3)
+            }
             i += 1
             run_start = i
         }
@@ -1762,30 +1624,6 @@ fn encoded(mut out: Bytes, data: Bytes) -> Result[(), Error] {
             return Error(NoSpace)
         }
         list.append(mut out, list.slice(data, run_start, n))
-    }
-    Ok(())
-}
-
-fn encoded_lower(mut out: Bytes, data: Bytes) -> Result[(), Error] {
-    let unres = view UNRESERVED
-    let hex = view HEX_UPPER
-    let n = list.len(data)
-    let mut i = 0u64
-    while i < n {
-        let b = int.to_ascii_lower(data[i])
-        if unres[b] != 0 {
-            if list.len(out) == list.capacity(out) {
-                return Error(NoSpace)
-            }
-            list.push(mut out, b)
-        } else {
-            if list.capacity(out) - list.len(out) < 3 {
-                return Error(NoSpace)
-            }
-            let esc: Inline[u8, 3] = [b'%', hex[int.widen(b >> 4)], hex[int.widen(b & 15)]]
-            let _ = bytebuf.append_inline(mut out, esc, 0, 3)
-        }
-        i += 1
     }
     Ok(())
 }
@@ -1861,44 +1699,6 @@ fn host_position(headers: List[std.http_client.Header]) -> Result[u64, Error] no
     Ok(before)
 }
 
-fn signed_headers_escaped(
-    mut out: Bytes,
-    headers: List[std.http_client.Header],
-    host_at: Option[u64],
-) -> Result[(), Error] {
-    let n = list.len(headers)
-    let mut separate = false
-    for i in 0u64 .. n + 1 {
-        if host_at == Some(i) {
-            let need = if separate {
-                7u64
-            } else {
-                4u64
-            }
-            if list.capacity(out) - list.len(out) < need {
-                return Error(NoSpace)
-            }
-            if separate {
-                list.append(mut out, b"%3Bhost")
-            } else {
-                list.append(mut out, b"host")
-            }
-            separate = true
-        }
-        if i < n {
-            if separate {
-                if list.capacity(out) - list.len(out) < 3 {
-                    return Error(NoSpace)
-                }
-                list.append(mut out, b"%3B")
-            }
-            encoded_lower(mut out, string.as_bytes(headers[i].name))?
-            separate = true
-        }
-    }
-    Ok(())
-}
-
 /// Writes a query-string presigned URL for p into out: origin, uri and the
 /// sorted X-Amz-* parameters, then p.query, then X-Amz-Signature. Signs host
 /// and p.headers with UNSIGNED-PAYLOAD at the explicit UTC timestamp. Refuses an expiry outside
@@ -1961,13 +1761,13 @@ pub fn presign(
             return Error(NoSpace)
         }
         list.append(mut out, b"&X-Amz-Security-Token=")
-        encoded(mut out, string.as_bytes(p.token))?
+        encoded(mut out, string.as_bytes(p.token), false)?
     }
     if list.capacity(out) - list.len(out) < 21 {
         return Error(NoSpace)
     }
     list.append(mut out, b"&X-Amz-SignedHeaders=")
-    signed_headers_escaped(mut out, p.headers, host_at)?
+    signed_headers(mut out, p.headers, host_at, true, true)?
     if p.query != "" {
         let q_b = string.as_bytes(p.query)
         if list.capacity(out) - list.len(out) < 1 + list.len(q_b) {
