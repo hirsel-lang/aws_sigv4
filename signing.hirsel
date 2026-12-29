@@ -366,42 +366,20 @@ const HEX_LOWER: Inline[
     16,
 ] = [b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'a', b'b', b'c', b'd', b'e', b'f']
 
-const HEX_UPPER: Inline[
-    u8,
-    16,
-] = [b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'A', b'B', b'C', b'D', b'E', b'F']
-
 const LOWER_TOKEN: Inline[u8, 256] = lower_token_table()
-
-const UNRESERVED: Inline[u8, 256] = unreserved_table()
 
 fn lower_token_table() -> Inline[u8, 256] noalloc {
     let mut table: Inline[u8, 256] = [0; 256]
     for i in 0u64 .. 256 {
-        let c: u8 = int.truncate(i)
-        let ok = int.is_ascii_alpha(c)
-            || int.is_ascii_digit(c)
-            || c == 33
-            || c == 35
-            || c == 36
-            || c == 37
-            || c == 38
-            || c == 39
-            || c == 42
-            || c == 43
-            || c == 45
-            || c == 46
-            || c == 94
-            || c == 95
-            || c == 96
-            || c == 124
-            || c == 126
-        if ok {
-            table[i] = int.to_ascii_lower(c)
+        let b: u8 = int.truncate(i)
+        if std.http1.token(b) {
+            table[i] = int.to_ascii_lower(b)
         }
     }
     table
 }
+
+const UNRESERVED: Inline[u8, 256] = unreserved_table()
 
 fn unreserved_table() -> Inline[u8, 256] noalloc {
     let mut table: Inline[u8, 256] = [0; 256]
@@ -513,24 +491,6 @@ fn append_digest(mut out: Bytes, digest: Inline[u8, 32]) -> Result[(), Error] {
     Ok(())
 }
 
-fn query_order_spans(
-    query: Bytes,
-    a_ks: u64,
-    a_ke: u64,
-    a_vs: u64,
-    a_ve: u64,
-    b_ks: u64,
-    b_ke: u64,
-    b_vs: u64,
-    b_ve: u64,
-) -> Order noalloc {
-    let keys = list.compare_bytes(list.slice(query, a_ks, a_ke), list.slice(query, b_ks, b_ke))
-    if keys != Equal {
-        return keys
-    }
-    list.compare_bytes(list.slice(query, a_vs, a_ve), list.slice(query, b_vs, b_ve))
-}
-
 fn query_order(
     query: Bytes,
     a: (std.http1.Span, std.http1.Span),
@@ -538,29 +498,35 @@ fn query_order(
 ) -> Order noalloc {
     let (a_key, a_value) = a
     let (b_key, b_value) = b
-    query_order_spans(
-        query,
-        a_key.start,
-        a_key.end,
-        a_value.start,
-        a_value.end,
-        b_key.start,
-        b_key.end,
-        b_value.start,
-        b_value.end,
+    let keys = list.compare_bytes(
+        list.slice(query, a_key.start, a_key.end),
+        list.slice(query, b_key.start, b_key.end),
+    )
+    if keys != Equal {
+        return keys
+    }
+    list.compare_bytes(
+        list.slice(query, a_value.start, a_value.end),
+        list.slice(query, b_value.start, b_value.end),
     )
 }
 
-fn append_query_pair(mut out: Bytes, query: Bytes, ks: u64, ke: u64, vs: u64, ve: u64, sep: bool) {
+fn append_query_pair(
+    mut out: Bytes,
+    query: Bytes,
+    pair: (std.http1.Span, std.http1.Span),
+    sep: bool,
+) {
+    let (key, value) = pair
     if sep {
         list.push(mut out, b'&')
     }
-    if ke > ks {
-        list.append(mut out, list.slice(query, ks, ke))
+    if key.end > key.start {
+        list.append(mut out, list.slice(query, key.start, key.end))
     }
     list.push(mut out, b'=')
-    if ve > vs {
-        list.append(mut out, list.slice(query, vs, ve))
+    if value.end > value.start {
+        list.append(mut out, list.slice(query, value.start, value.end))
     }
 }
 
@@ -569,26 +535,12 @@ fn canonical_query(mut out: Bytes, query: Bytes) -> Result[(), Error] {
         return Ok(())
     }
     let start = list.len(out)
-    let mut prev_ks = 0u64
-    let mut prev_ke = 0u64
-    let mut prev_vs = 0u64
-    let mut prev_ve = 0u64
+    let mut prev = (std.http1.Span(start: 0, end: 0), std.http1.Span(start: 0, end: 0))
     let mut has_prev = false
     let mut at = 0u64
     while let Some((key, value, next)) = std.uri.next_pair(query, at) {
-        if has_prev
-            && query_order_spans(
-                query,
-                prev_ks,
-                prev_ke,
-                prev_vs,
-                prev_ve,
-                key.start,
-                key.end,
-                value.start,
-                value.end,
-            )
-                == Greater {
+        let pair = (key, value)
+        if has_prev && query_order(query, prev, pair) == Greater {
             list.truncate(mut out, start)
             return sort_query(mut out, query)
         }
@@ -605,11 +557,8 @@ fn canonical_query(mut out: Bytes, query: Bytes) -> Result[(), Error] {
         if list.capacity(out) - list.len(out) < need {
             return Error(NoSpace)
         }
-        append_query_pair(mut out, query, key.start, key.end, value.start, value.end, has_prev)
-        prev_ks = key.start
-        prev_ke = key.end
-        prev_vs = value.start
-        prev_ve = value.end
+        append_query_pair(mut out, query, pair, has_prev)
+        prev = pair
         has_prev = true
         at = next
     }
@@ -617,112 +566,32 @@ fn canonical_query(mut out: Bytes, query: Bytes) -> Result[(), Error] {
 }
 
 fn sort_query(mut out: Bytes, query: Bytes) -> Result[(), Error] {
-    let mut ks: Inline[u64, 64] = [0; 64]
-    let mut ke: Inline[u64, 64] = [0; 64]
-    let mut vs: Inline[u64, 64] = [0; 64]
-    let mut ve: Inline[u64, 64] = [0; 64]
-    let mut count = 0u64
+    let mut pairs: List[(std.http1.Span, std.http1.Span)] = list.with_capacity(32)
     let mut total_len = 0u64
     let mut at = 0u64
-    while count < 64 {
-        let Some((key, value, next)) = std.uri.next_pair(query, at) else {
-            break
-        }
-        ks[count] = key.start
-        ke[count] = key.end
-        vs[count] = value.start
-        ve[count] = value.end
+    while let Some((key, value, next)) = std.uri.next_pair(query, at) {
         total_len += (key.end - key.start) + 1 + (value.end - value.start)
-        count += 1
+        list.push(mut pairs, (key, value))
         at = next
     }
-    if let Some((first_extra_k, first_extra_v, next_extra)) = std.uri.next_pair(query, at) {
-        let mut pairs: List[(std.http1.Span, std.http1.Span)] = list.with_capacity(96)
-        for i in 0u64 .. 64 {
-            list.push(
-                mut pairs,
-                (
-                    std.http1.Span(start: ks[i], end: ke[i]),
-                    std.http1.Span(start: vs[i], end: ve[i]),
-                ),
-            )
-        }
-        list.push(mut pairs, (first_extra_k, first_extra_v))
-        total_len += (first_extra_k.end - first_extra_k.start)
-            + 1
-            + (first_extra_v.end - first_extra_v.start)
-        at = next_extra
-        while let Some((key, value, next)) = std.uri.next_pair(query, at) {
-            list.push(mut pairs, (key, value))
-            total_len += (key.end - key.start) + 1 + (value.end - value.start)
-            at = next
-        }
-        let n = list.len(pairs)
-        if n > 1 {
-            total_len += n - 1
-        }
-        if list.capacity(out) - list.len(out) < total_len {
-            return Error(NoSpace)
-        }
-        list.sort(
-            mut pairs,
-            scoped fn(
-                a: (std.http1.Span, std.http1.Span),
-                b: (std.http1.Span, std.http1.Span),
-            ) -> Order {
-                query_order(query, a, b)
-            },
-        )
-        for i in 0u64 .. n {
-            let (key, value) = pairs[i]
-            append_query_pair(mut out, query, key.start, key.end, value.start, value.end, i != 0)
-        }
-        return Ok(())
-    }
-    if count > 1 {
-        total_len += count - 1
+    let n = list.len(pairs)
+    if n > 1 {
+        total_len += n - 1
     }
     if list.capacity(out) - list.len(out) < total_len {
         return Error(NoSpace)
     }
-    let gaps: Inline[u64, 4] = [23, 10, 4, 1]
-    for gi in 0u64 .. 4 {
-        let gap = gaps[gi]
-        let mut i = gap
-        while i < count {
-            let cur_ks = ks[i]
-            let cur_ke = ke[i]
-            let cur_vs = vs[i]
-            let cur_ve = ve[i]
-            let mut j = i
-            while j >= gap
-                && query_order_spans(
-                    query,
-                    ks[j - gap],
-                    ke[j - gap],
-                    vs[j - gap],
-                    ve[j - gap],
-                    cur_ks,
-                    cur_ke,
-                    cur_vs,
-                    cur_ve,
-                )
-                    == Greater {
-                ks[j] = ks[j - gap]
-                ke[j] = ke[j - gap]
-                vs[j] = vs[j - gap]
-                ve[j] = ve[j - gap]
-                j -= gap
-            }
-            ks[j] = cur_ks
-            ke[j] = cur_ke
-            vs[j] = cur_vs
-            ve[j] = cur_ve
-            i += 1
-        }
-    }
-    for i in 0u64 .. count {
-        append_query_pair(mut out, query, ks[i], ke[i], vs[i], ve[i], i != 0)
+    list.sort(
+        mut pairs,
+        scoped fn(
+            a: (std.http1.Span, std.http1.Span),
+            b: (std.http1.Span, std.http1.Span),
+        ) -> Order {
+            query_order(query, a, b)
+        },
+    )
+    for i in 0u64 .. n {
+        append_query_pair(mut out, query, pairs[i], i != 0)
     }
     Ok(())
 }
@@ -800,27 +669,12 @@ fn compare_names(a: Bytes, b: Bytes) -> Order noalloc {
     order.compare(list.len(a), list.len(b))
 }
 
-fn valid_value_tail(value: Bytes, from: u64, hi: u64) -> bool noalloc {
-    let mut i = from
-    while i < hi {
-        let c = value[i]
-        if c < 32 && c != 9 || c == 127 {
-            return false
-        }
-        i += 1
-    }
-    true
-}
-
-// Validates and appends a lowercase HTTP field name followed by ':'.
-// Caller guarantees list.capacity(out) - list.len(out) >= list.len(name) + 1.
-fn write_field_name(mut out: Bytes, name: Bytes, mut any_upper: bool) -> Result[u64, Error] {
+fn append_lower(mut out: Bytes, name: Bytes, suffix: u8, mut any_upper: bool) -> Result[(), Error] {
     let nn = list.len(name)
     if nn == 0 {
         return Error(InvalidRequest)
     }
     let lower_tok = view LOWER_TOKEN
-    let name_start = list.len(out)
     let mut i = 0u64
     let mut diff: u8 = 0
     if nn >= 16 {
@@ -841,7 +695,6 @@ fn write_field_name(mut out: Bytes, name: Bytes, mut any_upper: bool) -> Result[
                     diff = 1
                 }
                 list.put_lanes(mut out, lowered, 16)
-                i += 16
             } else {
                 let mut tmp: Inline[u8, 16] = [0; 16]
                 for k in 0u64 .. 16 {
@@ -854,8 +707,8 @@ fn write_field_name(mut out: Bytes, name: Bytes, mut any_upper: bool) -> Result[
                     tmp[k] = lo
                 }
                 let _ = bytebuf.append_inline(mut out, tmp, 0, 16)
-                i += 16
             }
+            i += 16
         }
     }
     let mut tail: Inline[u8, 16] = [0; 16]
@@ -874,14 +727,16 @@ fn write_field_name(mut out: Bytes, name: Bytes, mut any_upper: bool) -> Result[
     if diff != 0 {
         any_upper = true
     }
-    tail[k] = b':'
-    let _ = bytebuf.append_inline(mut out, tail, 0, k + 1)
-    Ok(name_start)
+    if suffix != 0 {
+        tail[k] = suffix
+        k += 1
+    }
+    if k != 0 {
+        let _ = bytebuf.append_inline(mut out, tail, 0, k)
+    }
+    Ok(())
 }
 
-// Validates, trims leading/trailing spaces and tabs, collapses interior runs of
-// spaces and tabs to a single space, and appends the value followed by '\n'.
-// Returns the number of canonical value bytes written (excluding '\n').
 fn write_field_value(mut out: Bytes, value: Bytes) -> Result[u64, Error] {
     let vn = list.len(value)
     let mut lo = 0u64
@@ -903,10 +758,11 @@ fn write_field_value(mut out: Bytes, value: Bytes) -> Result[u64, Error] {
     let mut run_start = lo
     let mut j = lo
     let mut prev_sp = false
-    if hi - j >= 16 {
-        let v_32: Simd[u8, 16] = simd.splat(32)
-        let v_127: Simd[u8, 16] = simd.splat(127)
-        let v_9: Simd[u8, 16] = simd.splat(9)
+    let v_32: Simd[u8, 16] = simd.splat(32)
+    let v_127: Simd[u8, 16] = simd.splat(127)
+    let v_9: Simd[u8, 16] = simd.splat(9)
+    loop {
+        let mut collapse = false
         while hi - j >= 16 {
             let chunk: Simd[u8, 16] = list.lanes(value, j)
             let bad_mask = simd.bitmask(simd.lt(chunk, v_32) | simd.eq(chunk, v_127))
@@ -925,82 +781,59 @@ fn write_field_value(mut out: Bytes, value: Bytes) -> Result[u64, Error] {
                 0u64
             }
             let trigger = bad_mask | dup_ws | cross
-            if trigger == 0 {
-                prev_sp = (sp_mask >> 15) != 0
-                j += 16
-            } else {
-                let pos = j + int.widen(int.trailing_zeros(trigger))
-                let need_sp = !(pos == j && prev_sp)
-                let chunk_len = pos - run_start
-                let need = chunk_len
-                    + (
-                        if need_sp {
-                            1u64
-                        } else {
-                            0u64
-                        }
-                    )
-                if list.capacity(out) - list.len(out) < need {
-                    if !valid_value_tail(value, pos, hi) {
-                        return Error(InvalidRequest)
-                    }
-                    return Error(NoSpace)
-                }
-                if chunk_len != 0 {
-                    list.append(mut out, list.slice(value, run_start, pos))
-                }
-                if need_sp {
-                    list.push(mut out, b' ')
-                }
-                j = pos + 1
-                while j < hi && (value[j] == 32 || value[j] == 9) {
-                    j += 1
-                }
-                run_start = j
-                prev_sp = false
+            if trigger != 0 {
+                j += int.widen(int.trailing_zeros(trigger))
+                collapse = true
+                break
             }
+            prev_sp = (sp_mask >> 15) != 0
+            j += 16
         }
-    }
-    while j < hi {
-        let c = value[j]
-        if c > 32 && c != 127 {
-            prev_sp = false
-            j += 1
-        } else if c == 32 && !prev_sp {
-            prev_sp = true
-            j += 1
-        } else if c == 32 || c == 9 {
-            let need_sp = !(j > run_start && value[j - 1] == 32)
-            let chunk_len = j - run_start
-            let need = chunk_len
-                + (
-                    if need_sp {
-                        1u64
-                    } else {
-                        0u64
-                    }
-                )
-            if list.capacity(out) - list.len(out) < need {
-                if !valid_value_tail(value, j, hi) {
+        if !collapse {
+            while j < hi {
+                let c = value[j]
+                if c > 32 && c != 127 {
+                    prev_sp = false
+                    j += 1
+                } else if c == 32 && !prev_sp {
+                    prev_sp = true
+                    j += 1
+                } else if c == 32 || c == 9 {
+                    collapse = true
+                    break
+                } else {
                     return Error(InvalidRequest)
                 }
-                return Error(NoSpace)
             }
-            if chunk_len != 0 {
-                list.append(mut out, list.slice(value, run_start, j))
-            }
-            if need_sp {
-                list.push(mut out, b' ')
-            }
-            j += 1
-            while j < hi && (value[j] == 32 || value[j] == 9) {
-                j += 1
-            }
-            run_start = j
-            prev_sp = false
-        } else {
-            return Error(InvalidRequest)
         }
+        if !collapse {
+            break
+        }
+        let need_sp = !(j > run_start && value[j - 1] == 32)
+        let chunk_len = j - run_start
+        let need = chunk_len
+            + (
+                if need_sp {
+                    1u64
+                } else {
+                    0u64
+                }
+            )
+        if list.capacity(out) - list.len(out) < need {
+            return Error(NoSpace)
+        }
+        if chunk_len != 0 {
+            list.append(mut out, list.slice(value, run_start, j))
+        }
+        if need_sp {
+            list.push(mut out, b' ')
+        }
+        j += 1
+        while j < hi && (value[j] == 32 || value[j] == 9) {
+            j += 1
+        }
+        run_start = j
+        prev_sp = false
     }
     let tail_len = hi - run_start
     if list.capacity(out) - list.len(out) < tail_len + 1 {
@@ -1023,84 +856,81 @@ fn write_presigned_host(mut out: Bytes, host: Bytes) -> Result[(), Error] {
     Ok(())
 }
 
-fn append_lower_unchecked(mut out: Bytes, name: Bytes) {
+type FieldState {
+    has_prev: bool,
+    prev_start: u64,
+    prev_end: u64,
+    has_host: bool,
+    has_checksum: bool,
+    has_date: bool,
+    any_upper: bool
+}
+
+fn write_canonical_field(
+    mut out: Bytes,
+    name: Bytes,
+    value: Bytes,
+    expected_date: Bytes,
+    mut state: FieldState,
+) -> Result[(), Error] {
     let nn = list.len(name)
-    let mut i = 0u64
-    if nn >= 16 {
-        let v_a: Simd[u8, 16] = simd.splat(b'A')
-        let v_26: Simd[u8, 16] = simd.splat(26)
-        let v_32: Simd[u8, 16] = simd.splat(0x20)
-        while nn - i >= 16 {
-            let chunk: Simd[u8, 16] = list.lanes(name, i)
-            let is_upper = simd.lt(simd.wrapping_sub(chunk, v_a), v_26)
-            list.put_lanes(mut out, chunk | (is_upper & v_32), 16)
-            i += 16
-        }
+    if list.capacity(out) - list.len(out) < nn + 1 {
+        return Error(NoSpace)
     }
-    if i < nn {
-        let mut tail: Inline[u8, 16] = [0; 16]
-        let mut k = 0u64
-        while i < nn {
-            tail[k] = int.to_ascii_lower(name[i])
-            k += 1
-            i += 1
-        }
-        let _ = bytebuf.append_inline(mut out, tail, 0, k)
+    let name_start = list.len(out)
+    append_lower(mut out, name, b':', mut state.any_upper)?
+    let name_end = name_start + nn
+    if state.has_prev
+        && list.compare_bytes(
+            list.slice(out, state.prev_start, state.prev_end),
+            list.slice(out, name_start, name_end),
+        )
+            != Less {
+        return Error(InvalidRequest)
     }
+    let val_len = write_field_value(mut out, value)?
+    if nn == 4 && list.slice(out, name_start, name_end) == b"host" {
+        state.has_host = std.http.valid_authority(std.http1.trim_ows(value))
+    } else if nn == 10
+        && list.len(expected_date) != 0
+        && list.slice(out, name_start, name_end) == b"x-amz-date" {
+        state.has_date = std.http1.trim_ows(value) == expected_date
+    } else if (nn == 21 && list.slice(out, name_start, name_end) == b"x-amz-checksum-crc32c")
+        || (nn == 24 && list.slice(out, name_start, name_end) == b"x-amz-checksum-crc64nvme") {
+        state.has_checksum = state.has_checksum || val_len != 0
+    }
+    state.has_prev = true
+    state.prev_start = name_start
+    state.prev_end = name_end
+    Ok(())
 }
 
 fn signed_headers(
     mut out: Bytes,
     headers: List[std.http_client.Header],
     host_at: Option[u64],
-    escape: bool,
     any_upper: bool,
 ) -> Result[(), Error] {
     let n = list.len(headers)
     let mut separate = false
+    let mut dummy = false
     for i in 0u64 .. n + 1 {
         if host_at == Some(i) {
-            if escape {
-                let need = if separate {
-                    7u64
-                } else {
-                    4u64
-                }
-                if list.capacity(out) - list.len(out) < need {
-                    return Error(NoSpace)
-                }
-                if separate {
-                    list.append(mut out, b"%3Bhost")
-                } else {
-                    list.append(mut out, b"host")
-                }
-            } else {
-                if separate {
-                    list.push(mut out, b';')
-                }
-                list.append(mut out, b"host")
+            if separate {
+                list.push(mut out, b';')
             }
+            list.append(mut out, b"host")
             separate = true
         }
         if i < n {
             let name = string.as_bytes(headers[i].name)
-            if escape {
-                if separate {
-                    if list.capacity(out) - list.len(out) < 3 {
-                        return Error(NoSpace)
-                    }
-                    list.append(mut out, b"%3B")
-                }
-                encoded(mut out, name, true)?
+            if separate {
+                list.push(mut out, b';')
+            }
+            if any_upper {
+                append_lower(mut out, name, 0, mut dummy)?
             } else {
-                if separate {
-                    list.push(mut out, b';')
-                }
-                if any_upper {
-                    append_lower_unchecked(mut out, name)
-                } else {
-                    list.append(mut out, name)
-                }
+                list.append(mut out, name)
             }
             separate = true
         }
@@ -1108,9 +938,22 @@ fn signed_headers(
     Ok(())
 }
 
-// canonical_request, returning the (start, end) offsets of the signed-headers
-// line written into `out`, and refusing fields whose x-amz-date is not
-// `expected_date` when there is one.
+fn finish_canonical_request(mut out: Bytes, payload: Payload) -> Result[(), Error] {
+    let payload_len: u64 = match payload {
+        Sha256(_) => 64,
+        Tls | Plaintext => 16,
+    }
+    if list.capacity(out) - list.len(out) < 1 + payload_len {
+        return Error(NoSpace)
+    }
+    list.push(mut out, b'\n')
+    match payload {
+        Sha256(digest) => append_digest_unchecked(mut out, digest),
+        Tls | Plaintext => list.append(mut out, b"UNSIGNED-PAYLOAD"),
+    }
+    Ok(())
+}
+
 fn canonical_request_checked(
     mut out: Bytes,
     method: String,
@@ -1120,18 +963,18 @@ fn canonical_request_checked(
     payload: Payload,
     presigned_host: Option[View[String]],
     host_at: Option[u64],
-    expected_date: Option[Inline[u8, 16]],
+    expected_date: Bytes,
 ) -> Result[(u64, u64), Error] {
     request_line(mut out, method, uri, query)?
-    let mut has_host = false
-    let mut has_checksum = false
-    let mut has_date = match expected_date {
-        Some(_) => false,
-        None => true,
-    }
-    let mut any_upper = false
-    let mut prev_start = 0u64
-    let mut prev_end = 0u64
+    let mut state = FieldState(
+        has_prev: false,
+        prev_start: 0,
+        prev_end: 0,
+        has_host: false,
+        has_checksum: false,
+        has_date: list.len(expected_date) == 0,
+        any_upper: false,
+    )
     let mut sh_len = 0u64
     let mut sh_count = 0u64
     let n = list.len(headers)
@@ -1148,64 +991,8 @@ fn canonical_request_checked(
         let Public(value) = h.value else {
             return Error(InvalidRequest)
         }
-        let nn = list.len(name)
-        if list.capacity(out) - list.len(out) < nn + 1 {
-            if !std.http1.valid_field(name, value)
-                || (i != 0 && compare_names(string.as_bytes(headers[i - 1].name), name) != Less) {
-                return Error(InvalidRequest)
-            }
-            return Error(NoSpace)
-        }
-        let name_start = write_field_name(mut out, name, mut any_upper)?
-        let name_end = name_start + nn
-        if i != 0
-            && list.compare_bytes(
-                list.slice(out, prev_start, prev_end),
-                list.slice(out, name_start, name_end),
-            )
-                != Less {
-            return Error(InvalidRequest)
-        }
-        let kind: u8 = if nn == 4 {
-            if list.slice(out, name_start, name_end) == b"host" {
-                1
-            } else {
-                0
-            }
-        } else if nn == 10 {
-            if list.slice(out, name_start, name_end) == b"x-amz-date" {
-                2
-            } else {
-                0
-            }
-        } else if nn == 21 {
-            if list.slice(out, name_start, name_end) == b"x-amz-checksum-crc32c" {
-                3
-            } else {
-                0
-            }
-        } else if nn == 24 {
-            if list.slice(out, name_start, name_end) == b"x-amz-checksum-crc64nvme" {
-                3
-            } else {
-                0
-            }
-        } else {
-            0
-        }
-        let val_len = write_field_value(mut out, value)?
-        if kind == 1 {
-            has_host = std.http.valid_authority(std.http1.trim_ows(value))
-        } else if kind == 2 {
-            if let Some(date) = expected_date {
-                has_date = std.http1.trim_ows(value) == bytebuf.view_inline(date, 0, 16)
-            }
-        } else if kind == 3 {
-            has_checksum = has_checksum || val_len != 0
-        }
-        prev_start = name_start
-        prev_end = name_end
-        sh_len += nn
+        write_canonical_field(mut out, name, value, expected_date, mut state)?
+        sh_len += list.len(name)
         sh_count += 1
     }
     if let Some(host) = presigned_host {
@@ -1217,36 +1004,28 @@ fn canonical_request_checked(
             sh_len += 4
             sh_count += 1
         }
-    } else if !has_host {
+    } else if !state.has_host {
         return Error(InvalidRequest)
     }
-    if !has_date {
+    if !state.has_date {
         return Error(InvalidRequest)
     }
     if let Plaintext = payload {
-        if !has_checksum {
+        if !state.has_checksum {
             return Error(MissingChecksum)
         }
     }
     if sh_count > 1 {
         sh_len += sh_count - 1
     }
-    let payload_len: u64 = match payload {
-        Sha256(_) => 64,
-        Tls | Plaintext => 16,
-    }
-    if list.capacity(out) - list.len(out) < 1 + sh_len + 1 + payload_len {
+    if list.capacity(out) - list.len(out) < 1 + sh_len {
         return Error(NoSpace)
     }
     list.push(mut out, b'\n')
     let sh_start = list.len(out)
-    signed_headers(mut out, headers, host_at, false, any_upper)?
+    signed_headers(mut out, headers, host_at, state.any_upper)?
     let sh_end = list.len(out)
-    list.push(mut out, b'\n')
-    match payload {
-        Sha256(digest) => append_digest_unchecked(mut out, digest),
-        Tls | Plaintext => list.append(mut out, b"UNSIGNED-PAYLOAD"),
-    }
+    finish_canonical_request(mut out, payload)?
     Ok((sh_start, sh_end))
 }
 
@@ -1275,7 +1054,7 @@ pub fn canonical_request(
         payload,
         presigned_host,
         host_at,
-        None,
+        b"",
     )?
     Ok(())
 }
@@ -1292,7 +1071,6 @@ fn access_key_id(access_key: String) -> Result[(), Error] noalloc {
     Ok(())
 }
 
-// Replace the canonical request with its string to sign.
 fn string_to_sign(mut scratch: Bytes, date: Bytes, scope: Bytes) -> Result[(), Error] {
     let digest = sha256.hash(scratch)
     list.clear(mut scratch)
@@ -1350,14 +1128,12 @@ pub fn authorize(
         r.payload,
         None,
         None,
-        Some(date),
+        bytebuf.view_inline(date, 0, 16),
     )?
     let ak_bytes = string.as_bytes(access_key)
     let sh_len = sh_end - sh_start
-    // "AWS4-HMAC-SHA256 Credential=" (28) + ak + "/" (1) + scope + ", SignedHeaders=" (16) + sh + ", Signature=" (12) + 64
     let out_need = 28 + list.len(ak_bytes) + 1 + list.len(day.scope) + 16 + sh_len + 12 + 64
     if list.capacity(out) < out_need {
-        let _ = signed(keys.hmac, day, date, mut scratch)?
         return Error(NoSpace)
     }
     list.clear(mut out)
@@ -1517,60 +1293,42 @@ fn verify_from_lower(
     if let Error(_) = request_line(mut scratch, method, path, string.as_bytes(query)) {
         return None
     }
-    let mut prev_start = 0u64
-    let mut prev_end = 0u64
-    let mut first = true
-    let mut has_host = false
-    let mut any_upper = false
+    let mut state = FieldState(
+        has_prev: false,
+        prev_start: 0,
+        prev_end: 0,
+        has_host: false,
+        has_checksum: false,
+        has_date: true,
+        any_upper: false,
+    )
     at = 0
     while let Some((name, next)) = string.next_split(signed, at, ";") {
         let value_str = map.get(lower, name)?
-        let name_bytes = string.as_bytes(name)
-        let value_bytes = string.as_bytes(value_str)
-        let nn = list.len(name_bytes)
-        if list.capacity(scratch) - list.len(scratch) < nn + 1 {
+        if let Error(
+            _,
+        ) = write_canonical_field(
+            mut scratch,
+            string.as_bytes(name),
+            string.as_bytes(value_str),
+            b"",
+            mut state,
+        ) {
             return None
         }
-        let Ok(name_start) = write_field_name(mut scratch, name_bytes, mut any_upper) else {
-            return None
-        }
-        let name_end = name_start + nn
-        if !first
-            && list.compare_bytes(
-                list.slice(scratch, prev_start, prev_end),
-                list.slice(scratch, name_start, name_end),
-            )
-                != Less {
-            return None
-        }
-        if nn == 4 && list.slice(scratch, name_start, name_end) == b"host" {
-            has_host = std.http.valid_authority(std.http1.trim_ows(value_bytes))
-        }
-        if let Error(_) = write_field_value(mut scratch, value_bytes) {
-            return None
-        }
-        prev_start = name_start
-        prev_end = name_end
-        first = false
         at = next
     }
-    if !has_host {
+    if !state.has_host {
         return None
     }
-    let payload_len: u64 = match payload {
-        Sha256(_) => 64,
-        Tls | Plaintext => 16,
-    }
     let signed_bytes = string.as_bytes(signed)
-    if list.capacity(scratch) - list.len(scratch) < 1 + list.len(signed_bytes) + 1 + payload_len {
+    if list.capacity(scratch) - list.len(scratch) < 1 + list.len(signed_bytes) {
         return None
     }
     list.push(mut scratch, b'\n')
     list.append(mut scratch, signed_bytes)
-    list.push(mut scratch, b'\n')
-    match payload {
-        Sha256(digest) => append_digest_unchecked(mut scratch, digest),
-        Tls | Plaintext => list.append(mut scratch, b"UNSIGNED-PAYLOAD"),
+    if let Error(_) = finish_canonical_request(mut scratch, payload) {
+        return None
     }
     if let Error(_) = string_to_sign(mut scratch, string.as_bytes(date), string.as_bytes(scope)) {
         return None
@@ -1582,38 +1340,26 @@ fn requires_signature(name: String) -> bool noalloc {
     string.starts_with(name, "x-amz-") && name != "x-amz-content-sha256"
 }
 
-// Appends data with every octet outside the SigV4 unreserved set escaped,
-// optionally lowercasing ASCII letters first.
-fn encoded(mut out: Bytes, data: Bytes, lowercase: bool) -> Result[(), Error] {
+fn encoded(mut out: Bytes, data: Bytes) -> Result[(), Error] {
     let unres = view UNRESERVED
-    let hex = view HEX_UPPER
     let n = list.len(data)
     let mut i = 0u64
     let mut run_start = 0u64
     while i < n {
         let b = data[i]
-        let needs_lower = lowercase && b >= b'A' && b <= b'Z'
-        if unres[b] != 0 && !needs_lower {
+        if unres[b] != 0 {
             i += 1
         } else {
             let run_len = i - run_start
-            let extra = if needs_lower {
-                1u64
-            } else {
-                3u64
-            }
-            if list.capacity(out) - list.len(out) < run_len + extra {
+            if list.capacity(out) - list.len(out) < run_len + 3 {
                 return Error(NoSpace)
             }
             if run_len != 0 {
                 list.append(mut out, list.slice(data, run_start, i))
             }
-            if needs_lower {
-                list.push(mut out, b + 32)
-            } else {
-                let esc: Inline[u8, 3] = [b'%', hex[int.widen(b >> 4)], hex[int.widen(b & 15)]]
-                let _ = bytebuf.append_inline(mut out, esc, 0, 3)
-            }
+            let (hi, lo) = std.hex.encode_byte(b, true)
+            let esc: Inline[u8, 3] = [b'%', hi, lo]
+            let _ = bytebuf.append_inline(mut out, esc, 0, 3)
             i += 1
             run_start = i
         }
@@ -1642,35 +1388,6 @@ fn decimal(mut out: Bytes, n: u64) -> Result[(), Error] {
     }
     if !bytebuf.append_inline(mut out, buf, pos, 20) {
         return Error(NoSpace)
-    }
-    Ok(())
-}
-
-fn escaped_scope(mut out: Bytes, scope: Bytes) -> Result[(), Error] {
-    let n = list.len(scope)
-    let mut at = 0u64
-    while at < n {
-        match list.find_byte(scope, at, n, b'/') {
-            Some(slash) => {
-                let seg = slash - at
-                if list.capacity(out) - list.len(out) < seg + 3 {
-                    return Error(NoSpace)
-                }
-                if seg != 0 {
-                    list.append(mut out, list.slice(scope, at, slash))
-                }
-                list.append(mut out, b"%2F")
-                at = slash + 1
-            },
-            None => {
-                let seg = n - at
-                if list.capacity(out) - list.len(out) < seg {
-                    return Error(NoSpace)
-                }
-                list.append(mut out, list.slice(scope, at, n))
-                break
-            },
-        }
     }
     Ok(())
 }
@@ -1735,7 +1452,6 @@ pub fn presign(
     let origin_b = string.as_bytes(p.origin)
     let uri_b = string.as_bytes(p.uri)
     let ak_b = string.as_bytes(access_key)
-    // origin + uri + "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=" (51) + ak + "%2F" (3)
     let head_need = list.len(origin_b) + list.len(uri_b) + 51 + list.len(ak_b) + 3
     if list.capacity(out) < head_need {
         return Error(NoSpace)
@@ -1747,8 +1463,7 @@ pub fn presign(
     list.append(mut out, b"X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=")
     list.append(mut out, ak_b)
     list.append(mut out, b"%2F")
-    escaped_scope(mut out, day.scope)?
-    // "&X-Amz-Date=" (12) + 16 + "&X-Amz-Expires=" (15) = 43
+    encoded(mut out, day.scope)?
     if list.capacity(out) - list.len(out) < 43 {
         return Error(NoSpace)
     }
@@ -1761,13 +1476,22 @@ pub fn presign(
             return Error(NoSpace)
         }
         list.append(mut out, b"&X-Amz-Security-Token=")
-        encoded(mut out, string.as_bytes(p.token), false)?
+        encoded(mut out, string.as_bytes(p.token))?
     }
     if list.capacity(out) - list.len(out) < 21 {
         return Error(NoSpace)
     }
     list.append(mut out, b"&X-Amz-SignedHeaders=")
-    signed_headers(mut out, p.headers, host_at, true, true)?
+    let mut sh_len = 4u64
+    for i in 0u64 .. list.len(p.headers) {
+        sh_len += 1 + string.byte_len(p.headers[i].name)
+    }
+    if list.capacity(scratch) < sh_len {
+        return Error(NoSpace)
+    }
+    list.clear(mut scratch)
+    signed_headers(mut scratch, p.headers, host_at, true)?
+    encoded(mut out, scratch)?
     if p.query != "" {
         let q_b = string.as_bytes(p.query)
         if list.capacity(out) - list.len(out) < 1 + list.len(q_b) {
@@ -1790,10 +1514,9 @@ pub fn presign(
         Tls,
         Some(host),
         host_at,
-        None,
+        b"",
     )?
     let signature = signed(keys.hmac, day, date, mut scratch)?
-    // "&X-Amz-Signature=" (17) + 64 = 81
     if list.capacity(out) - list.len(out) < 81 {
         return Error(NoSpace)
     }
