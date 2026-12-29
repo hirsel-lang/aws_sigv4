@@ -403,6 +403,30 @@ fn presigned_urls_holds() -> bool {
                 ) => return false,
         }
     }
+    // Escaped bytes at 16-byte and 32-byte block ends and exact-1 NoSpace.
+    for tok in ["0123456789abcde+", "0123456789abcdef0123456789abcde="] {
+        result.unwrap(presign(keys, Get, "/test.txt", "", 300, tok, mut scratch, mut out))
+        let suffix = if string.ends_with(tok, "+") {
+            "%2B"
+        } else {
+            "%3D"
+        }
+        let mut needle = string.from("X-Amz-Security-Token=")
+        string.push(mut needle, string.slice(tok, 0, string.byte_len(tok) - 1))
+        string.push(mut needle, suffix)
+        string.push(mut needle, "&X-Amz-SignedHeaders=")
+        if !string.contains(option.unwrap(string.view_utf8(out)), needle) {
+            return false
+        }
+        let exact_out = list.len(out)
+        let mut tight_out: Bytes = list.with_capacity(exact_out - 1)
+        let mut scratch2: Bytes = list.with_capacity(1024)
+        if let Error(
+            NoSpace,
+        ) = presign(keys, Get, "/test.txt", "", 300, tok, mut scratch2, mut tight_out) {} else {
+            return false
+        }
+    }
     true
 }
 
@@ -750,6 +774,66 @@ fn aws_canonical_request_vectors() -> Result[(), ()] {
             string_to_sign: "AWS4-HMAC-SHA256\n20150830T123600Z\n20150830/us-east-1/service/aws4_request\n2e1cf7ed91881a30569e46552437e4156c823447bf1781b921b5d486c568dd1c",
             authorization: "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=1a72ec8f64bd914b0e42e42607c7fbce7fb2c7465f63e3092b3b0d39fa77a6fe",
         ),
+        AwsVector(
+            name: "get-relative-unnormalized",
+            method: "GET",
+            uri: "/example/..",
+            query: "",
+            fields: [("host", "example.amazonaws.com"), ("x-amz-date", "20150830T123600Z")],
+            body: "",
+            string_to_sign: "AWS4-HMAC-SHA256\n20150830T123600Z\n20150830/us-east-1/service/aws4_request\n0511f456aa502b456d135fcb9d749374a55228f9dbeedda1eacf659e05b0615b",
+            authorization: "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=eca7ead57bb5aa5c8e28007acd4ff04e1ff9a0ff3b237ec1554a184887ff9282",
+        ),
+        AwsVector(
+            name: "get-relative-relative-unnormalized",
+            method: "GET",
+            uri: "/example1/example2/../..",
+            query: "",
+            fields: [("host", "example.amazonaws.com"), ("x-amz-date", "20150830T123600Z")],
+            body: "",
+            string_to_sign: "AWS4-HMAC-SHA256\n20150830T123600Z\n20150830/us-east-1/service/aws4_request\n76115030c0f3ff06c20fdff5ceb6d5e0b835a1743e00b94fea7c7f381269437b",
+            authorization: "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=dc33e0856fd4baca4d7aa2146c38958283844764f38c74252a333df5e613003b",
+        ),
+        AwsVector(
+            name: "get-slash-dot-slash-unnormalized",
+            method: "GET",
+            uri: "/./",
+            query: "",
+            fields: [("host", "example.amazonaws.com"), ("x-amz-date", "20150830T123600Z")],
+            body: "",
+            string_to_sign: "AWS4-HMAC-SHA256\n20150830T123600Z\n20150830/us-east-1/service/aws4_request\nd67825e2268bd77a97c7688b8d72c31a3c1855b309808505ba0a9747d2465aa7",
+            authorization: "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=68714168e6557f8f2de0ef956fc24dc2593a4bd2961f8df51898d8a134695145",
+        ),
+        AwsVector(
+            name: "get-slash-pointless-dot-unnormalized",
+            method: "GET",
+            uri: "/./example",
+            query: "",
+            fields: [("host", "example.amazonaws.com"), ("x-amz-date", "20150830T123600Z")],
+            body: "",
+            string_to_sign: "AWS4-HMAC-SHA256\n20150830T123600Z\n20150830/us-east-1/service/aws4_request\n73895e0e829507e28e39fd24669aedc2434a8e179e547e3c075b42921f952cdb",
+            authorization: "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=beb03f223f7deae4146464f06e29eebbee9c8afbe15c290cf07aa8b119e14cff",
+        ),
+        AwsVector(
+            name: "get-slash-unnormalized",
+            method: "GET",
+            uri: "//",
+            query: "",
+            fields: [("host", "example.amazonaws.com"), ("x-amz-date", "20150830T123600Z")],
+            body: "",
+            string_to_sign: "AWS4-HMAC-SHA256\n20150830T123600Z\n20150830/us-east-1/service/aws4_request\n80cb39203d058af815de2b79250ff56e1b73eb9b4718c86556cdc6f150c5d209",
+            authorization: "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=c88bcd3d312d75078c0cd961d6deae3f4c754924b01669efcfcb439fd5e5b76e",
+        ),
+        AwsVector(
+            name: "get-slashes-unnormalized",
+            method: "GET",
+            uri: "//example//",
+            query: "",
+            fields: [("host", "example.amazonaws.com"), ("x-amz-date", "20150830T123600Z")],
+            body: "",
+            string_to_sign: "AWS4-HMAC-SHA256\n20150830T123600Z\n20150830/us-east-1/service/aws4_request\n528ec3105ee1f34ab014bb0a1a45da0ed2742a4fea3555149e5b4d5d201eb240",
+            authorization: "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=87cca117541a147f6df867677d98a7d80dff226d2bfca9e4ffa899665623c7e5",
+        ),
     ]
     for v in vectors {
         let mut headers: List[std.http_client.Header] = list.with_capacity(list.len(v.fields))
@@ -858,6 +942,11 @@ fn botocore_signer_cases() -> Result[(), ()] {
             "format=sdk&pretty=true&q.options=%7B%22defaultOperator%22%3A%20%22and%22%2C%20%22fields%22%3A%5B%22directors%5E10%22%5D%7D&q=George%20Lucas",
             "GET\n/2013-01-01/search\nformat=sdk&pretty=true&q=George%20Lucas&q.options=%7B%22defaultOperator%22%3A%20%22and%22%2C%20%22fields%22%3A%5B%22directors%5E10%22%5D%7D\nhost:example.amazonaws.com\n",
         ),
+        (
+            "/dup-query",
+            "k=z&a=1&k=a&k=m",
+            "GET\n/dup-query\na=1&k=a&k=m&k=z\nhost:example.amazonaws.com\n",
+        ),
     ] {
         list.clear(mut out)
         result
@@ -873,6 +962,68 @@ fn botocore_signer_cases() -> Result[(), ()] {
         if !list.starts_with(out, string.as_bytes(canonical)) {
             fail(clone(uri))
         }
+        // Exact capacity succeeds; one byte less fails with NoSpace.
+        let exact = list.len(out)
+        let mut fit: Bytes = list.with_capacity(exact)
+        result
+            .unwrap(aws_sigv4.canonical_request(
+            mut fit,
+            "GET",
+            uri,
+            string.as_bytes(query),
+            [field("host", "example.amazonaws.com")],
+            Sha256(sha256.hash(b"")),
+            None,
+        ))
+        assert(fit == out)
+        let mut short: Bytes = list.with_capacity(exact - 1)
+        if let Error(
+            NoSpace,
+        ) = aws_sigv4.canonical_request(
+            mut short,
+            "GET",
+            uri,
+            string.as_bytes(query),
+            [field("host", "example.amazonaws.com")],
+            Sha256(sha256.hash(b"")),
+            None,
+        ) {} else {
+            fail("canonical_request did not return NoSpace at exact - 1")
+        }
+    }
+    // Spaces and tabs straddling 16-byte and 32-byte block edges.
+    for (
+        raw_val,
+        want_val,
+    ) in [
+        ("0123456789abcde  fghijklmnopqrst", "0123456789abcde fghijklmnopqrst"),
+        (
+            "0123456789abcdef0123456789abcde  fghijklmnopqrstuvwxyz0123456789",
+            "0123456789abcdef0123456789abcde fghijklmnopqrstuvwxyz0123456789",
+        ),
+        (
+            "0123456789abcdef0123456789abcde \tfghijklmnopqrstuvwxyz0123456789",
+            "0123456789abcdef0123456789abcde fghijklmnopqrstuvwxyz0123456789",
+        ),
+        ("0123456789abcde\t fghijklmnopqrst", "0123456789abcde fghijklmnopqrst"),
+    ] {
+        list.clear(mut out)
+        result
+            .unwrap(aws_sigv4.canonical_request(
+            mut out,
+            "GET",
+            "/",
+            b"",
+            [field("host", "example.amazonaws.com"), field("X-Amz-Meta-Block-Edge", raw_val)],
+            Tls,
+            None,
+        ))
+        let mut expected = string.from(
+            "GET\n/\n\nhost:example.amazonaws.com\nx-amz-meta-block-edge:",
+        )
+        string.push(mut expected, want_val)
+        string.push(mut expected, "\n\nhost;x-amz-meta-block-edge\nUNSIGNED-PAYLOAD")
+        assert(out == string.as_bytes(expected))
     }
     let at = 1388534400000u64
     let root = result.unwrap(secret.seal(string.into_bytes("secret_key"), "kdf"))
@@ -948,6 +1099,54 @@ fn verify_canonical_equivalence() -> Result[(), ()] {
         if aws_sigv4.verify(scope, key, "GET", "/?a=1&b=2", fields, b"", verify_mac) {
             return Error(())
         }
+    }
+    // Lowercase map path, tampered signature, scope, date, and missing signed header.
+    map.insert(mut fields, string.from("My-Header"), string.from("one two"))
+    let mut lower_fields: Map[String, String] = map.new()
+    for (k, v) in fields {
+        let mut lk = clone(k)
+        string.make_ascii_lower(mut lk)
+        map.insert(mut lower_fields, take lk, clone(v))
+    }
+    if !aws_sigv4.verify(scope, key, "GET", "/?a=1&b=2", lower_fields, b"", verify_mac) {
+        return Error(())
+    }
+    if aws_sigv4.verify(
+        "AKIDEXAMPLE/20150830/us-west-2/service/aws4_request",
+        key,
+        "GET",
+        "/?a=1&b=2",
+        lower_fields,
+        b"",
+        verify_mac,
+    ) {
+        return Error(())
+    }
+    let orig_auth = clone(option.unwrap(map.get(lower_fields, "authorization")))
+    let mut bad_sig = string.into_bytes(clone(orig_auth))
+    let last_idx = list.len(bad_sig) - 1
+    bad_sig[last_idx] = if bad_sig[last_idx] == b'0' {
+        b'1'
+    } else {
+        b'0'
+    }
+    map.insert(
+        mut lower_fields,
+        string.from("authorization"),
+        result.unwrap(string.from_utf8(take bad_sig)),
+    )
+    if aws_sigv4.verify(scope, key, "GET", "/?a=1&b=2", lower_fields, b"", verify_mac) {
+        return Error(())
+    }
+    map.insert(mut lower_fields, string.from("authorization"), take orig_auth)
+    map.insert(mut lower_fields, string.from("x-amz-date"), string.from("20150830T123601Z"))
+    if aws_sigv4.verify(scope, key, "GET", "/?a=1&b=2", lower_fields, b"", verify_mac) {
+        return Error(())
+    }
+    map.insert(mut lower_fields, string.from("x-amz-date"), string.from("20150830T123600Z"))
+    map.insert(mut lower_fields, string.from("x-amz-unsigned"), string.from("1"))
+    if aws_sigv4.verify(scope, key, "GET", "/?a=1&b=2", lower_fields, b"", verify_mac) {
+        return Error(())
     }
     Ok(())
 }
