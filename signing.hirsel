@@ -379,24 +379,6 @@ fn lower_token_table() -> Inline[u8, 256] noalloc {
     table
 }
 
-const UNRESERVED: Inline[u8, 256] = unreserved_table()
-
-fn unreserved_table() -> Inline[u8, 256] noalloc {
-    let mut table: Inline[u8, 256] = [0; 256]
-    for i in 0u64 .. 256 {
-        let b: u8 = int.truncate(i)
-        if int.is_ascii_alpha(b)
-            || int.is_ascii_digit(b)
-            || b == b'-'
-            || b == b'_'
-            || b == b'.'
-            || b == b'~' {
-            table[i] = 1
-        }
-    }
-    table
-}
-
 fn append_digest_unchecked(mut out: Bytes, digest: Inline[u8, 32]) {
     let lut: Simd[u8, 16] = simd.from(HEX_LOWER)
     let mask: Simd[u8, 32] = simd.splat(15)
@@ -1341,54 +1323,13 @@ fn requires_signature(name: String) -> bool noalloc {
 }
 
 fn encoded(mut out: Bytes, data: Bytes) -> Result[(), Error] {
-    let unres = view UNRESERVED
-    let n = list.len(data)
-    let mut i = 0u64
-    let mut run_start = 0u64
-    while i < n {
-        let b = data[i]
-        if unres[b] != 0 {
-            i += 1
-        } else {
-            let run_len = i - run_start
-            if list.capacity(out) - list.len(out) < run_len + 3 {
-                return Error(NoSpace)
-            }
-            if run_len != 0 {
-                list.append(mut out, list.slice(data, run_start, i))
-            }
-            let (hi, lo) = std.hex.encode_byte(b, true)
-            let esc: Inline[u8, 3] = [b'%', hi, lo]
-            let _ = bytebuf.append_inline(mut out, esc, 0, 3)
-            i += 1
-            run_start = i
-        }
-    }
-    let tail_len = n - run_start
-    if tail_len != 0 {
-        if list.capacity(out) - list.len(out) < tail_len {
-            return Error(NoSpace)
-        }
-        list.append(mut out, list.slice(data, run_start, n))
-    }
-    Ok(())
-}
-
-fn decimal(mut out: Bytes, n: u64) -> Result[(), Error] {
-    let mut buf: Inline[u8, 20] = [0; 20]
-    let mut pos = 20u64
-    let mut v = n
-    loop {
-        pos -= 1
-        buf[pos] = b'0' + int.truncate(v % 10)
-        v /= 10
-        if v == 0 {
-            break
-        }
-    }
-    if !bytebuf.append_inline(mut out, buf, pos, 20) {
+    let mut tmp = string.new()
+    std.uri.encode(mut tmp, data, Unreserved)
+    let enc = string.as_bytes(tmp)
+    if list.capacity(out) - list.len(out) < list.len(enc) {
         return Error(NoSpace)
     }
+    list.append(mut out, enc)
     Ok(())
 }
 
@@ -1470,7 +1411,9 @@ pub fn presign(
     list.append(mut out, b"&X-Amz-Date=")
     let _ = bytebuf.append_inline(mut out, date, 0, 16)
     list.append(mut out, b"&X-Amz-Expires=")
-    decimal(mut out, p.expires)?
+    if !std.int.push_u64(mut out, p.expires) {
+        return Error(NoSpace)
+    }
     if p.token != "" {
         if list.capacity(out) - list.len(out) < 22 {
             return Error(NoSpace)

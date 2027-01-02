@@ -29,8 +29,11 @@ jobs:
         hirsel.ai/aws_sigv4@1/laws/error_codec_round_trips_every_variant
         hirsel.ai/aws_sigv4@1/laws/presign_binds_signed_headers_and_explicit_time
         hirsel.ai/aws_sigv4@1/laws/presigned_urls
+        hirsel.ai/aws_sigv4@1/laws/prop_canonical_query_and_uri_invariants
+        hirsel.ai/aws_sigv4@1/laws/prop_header_canonicalization_invariants
+        hirsel.ai/aws_sigv4@1/laws/prop_utc_date_and_write_date_boundaries
         hirsel.ai/aws_sigv4@1/laws/verify_canonical_equivalence
-      floors: '{".":7}'
+      floors: '{".":10}'
       corpus: |-
         . --exact hirsel.ai/aws_sigv4@1/laws/aws_canonical_request_vectors
       corpus-required: |-

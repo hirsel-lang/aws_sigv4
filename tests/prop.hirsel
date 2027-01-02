@@ -1,0 +1,379 @@
+/// Property-based tests for URI/query/header canonicalization and UTC date boundaries.
+
+const DAY_MS_PROP: u64 = 86400000
+
+const MAX_VALID_DAY: u64 = 2932896
+
+const MAX_VALID_MS: u64 = 253402300799999
+
+const FIRST_INVALID_MS: u64 = 253402300800000
+
+fn prop_config(seed: u64, cases: u64) -> std.prop.Config noalloc {
+    let mut c = std.prop.config()
+    c.seed = seed
+    c.cases = cases
+    c
+}
+
+fn safe_token_char() -> std.prop.Gen[char] {
+    std
+        .prop
+        .one_of([
+        std.prop.char_in('a', 'z'),
+        std.prop.char_in('A', 'Z'),
+        std.prop.char_in('0', '9'),
+        std.prop.just('-'),
+        std.prop.just('_'),
+        std.prop.just('.'),
+        std.prop.just('~'),
+    ])
+}
+
+fn query_line_from(canonical: Bytes) -> Bytes {
+    let n = list.len(canonical)
+    let mut lines = 0u64
+    let mut start = 0u64
+    for i in 0u64 .. n {
+        if canonical[i] == b'\n' {
+            lines += 1
+            if lines == 2 {
+                start = i + 1
+            } else if lines == 3 {
+                return clone(list.slice(canonical, start, i))
+            }
+        }
+    }
+    b""
+}
+
+fn render_query(pairs: List[(String, String)], reverse: bool) -> Bytes {
+    let mut out: Bytes = list.new()
+    let n = list.len(pairs)
+    for i in 0u64 .. n {
+        let idx = if reverse {
+            n - 1 - i
+        } else {
+            i
+        }
+        let (k, v) = pairs[idx]
+        if i != 0 {
+            list.push(mut out, b'&')
+        }
+        list.append(mut out, string.as_bytes(k))
+        if v != "" {
+            list.push(mut out, b'=')
+            list.append(mut out, string.as_bytes(v))
+        }
+    }
+    take out
+}
+
+fn base_headers() -> List[std.http_client.Header] {
+    [field("host", "example.amazonaws.com"), field("x-amz-date", "20150830T123600Z")]
+}
+
+@test
+fn prop_canonical_query_and_uri_invariants() -> Result[(), ()] {
+    let pair_gen = std.prop.pair(
+        std.prop.string_of(safe_token_char(), 1, 8),
+        std.prop.string_of(safe_token_char(), 0, 8),
+    )
+    let gen = std.prop.pair(
+        std.prop.list_of(std.prop.string_of(safe_token_char(), 0, 8), 0, 5),
+        std.prop.list_of(take pair_gen, 0, 12),
+    )
+    std.prop.check(
+        prop_config(404101, 150),
+        gen,
+        fn(case: (List[String], List[(String, String)])) -> Result[(), String] nowait {
+            let (segs, pairs) = case
+            let mut uri = string.from("/")
+            for i in 0u64 .. list.len(segs) {
+                if i != 0 {
+                    string.push(mut uri, "/")
+                }
+                string.push(mut uri, segs[i])
+            }
+            let q_fwd = render_query(pairs, false)
+            let q_rev = render_query(pairs, true)
+            let hdrs = base_headers()
+            let mut out_fwd: Bytes = list.with_capacity(4096)
+            let mut out_rev: Bytes = list.with_capacity(4096)
+            if let Error(
+                _,
+            ) = aws_sigv4.canonical_request(mut out_fwd, "GET", uri, q_fwd, hdrs, Tls, None) {
+                return Error("valid forward canonical_request failed")
+            }
+            if let Error(
+                _,
+            ) = aws_sigv4.canonical_request(mut out_rev, "GET", uri, q_rev, hdrs, Tls, None) {
+                return Error("valid reversed canonical_request failed")
+            }
+            if out_fwd != out_rev {
+                return Error("query canonicalization is not permutation-invariant")
+            }
+            // Feeding the canonicalized query back in must be idempotent.
+            let canon_q = query_line_from(out_fwd)
+            let mut out_idem: Bytes = list.with_capacity(4096)
+            if let Error(
+                _,
+            ) = aws_sigv4.canonical_request(mut out_idem, "GET", uri, canon_q, hdrs, Tls, None) {
+                return Error("canonical_request failed on canonicalized query")
+            }
+            if out_idem != out_fwd {
+                return Error("query canonicalization is not idempotent")
+            }
+            // Exact capacity succeeds and exact - 1 returns NoSpace.
+            let exact = list.len(out_fwd)
+            let mut tight_ok: Bytes = list.with_capacity(exact)
+            if let Error(
+                _,
+            ) = aws_sigv4.canonical_request(mut tight_ok, "GET", uri, q_fwd, hdrs, Tls, None) {
+                return Error("canonical_request failed at exact capacity")
+            }
+            if tight_ok != out_fwd {
+                return Error("exact-capacity output differed")
+            }
+            let mut tight_short: Bytes = list.with_capacity(exact - 1)
+            if let Error(
+                NoSpace,
+            ) = aws_sigv4.canonical_request(
+                mut tight_short,
+                "GET",
+                uri,
+                q_fwd,
+                hdrs,
+                Tls,
+                None,
+            ) {} else {
+                return Error("canonical_request did not return NoSpace at exact - 1")
+            }
+            Ok(())
+        },
+    )?
+    // Invalid URI bytes (missing leading '/', '?', '#', control, space, DEL) must be refused.
+    let bad_uri_gen = std.prop.pair(
+        std.prop.string_of(safe_token_char(), 0, 12),
+        std
+            .prop
+            .one_of([
+            std.prop.just(0u8),
+            std.prop.just(b'\n'),
+            std.prop.just(b'\r'),
+            std.prop.just(b' '),
+            std.prop.just(b'?'),
+            std.prop.just(b'#'),
+            std.prop.just(127u8),
+        ]),
+    )
+    std.prop.check(
+        prop_config(404102, 100),
+        bad_uri_gen,
+        fn(case: (String, u8)) -> Result[(), String] nowait {
+            let (prefix, bad) = case
+            let mut bad_bytes: Bytes = list.new()
+            list.push(mut bad_bytes, b'/')
+            list.append(mut bad_bytes, string.as_bytes(prefix))
+            list.push(mut bad_bytes, bad)
+            let bad_uri = result.unwrap(string.from_utf8(take bad_bytes))
+            let mut out: Bytes = list.with_capacity(1024)
+            if let Error(
+                InvalidRequest,
+            ) = aws_sigv4.canonical_request(
+                mut out,
+                "GET",
+                bad_uri,
+                b"",
+                base_headers(),
+                Tls,
+                None,
+            ) {
+                Ok(())
+            } else {
+                Error("invalid URI byte was accepted")
+            }
+        },
+    )
+}
+
+fn flip_case(s: String, mask: u64) -> String {
+    let raw = string.as_bytes(s)
+    let mut out: Bytes = list.with_capacity(list.len(raw))
+    for i in 0u64 .. list.len(raw) {
+        let c = raw[i]
+        let bit = (mask >> (i % 64)) & 1
+        if bit == 1 && c >= b'a' && c <= b'z' {
+            list.push(mut out, c - 32)
+        } else {
+            list.push(mut out, c)
+        }
+    }
+    result.unwrap(string.from_utf8(take out))
+}
+
+@test
+fn prop_header_canonicalization_invariants() -> Result[(), ()] {
+    let word_gen = std.prop.string_of(safe_token_char(), 1, 8)
+    let ws_gen = std.prop.string_of(
+        std.prop.one_of([std.prop.just(' '), std.prop.just('\t')]),
+        1,
+        6,
+    )
+    let gen = std.prop.triple(
+        std.prop.u64_in(0, 18446744073709551615),
+        std.prop.list_of(take word_gen, 1, 5),
+        std.prop.pair(
+            take ws_gen,
+            std.prop.string_of(std.prop.one_of([std.prop.just(' '), std.prop.just('\t')]), 0, 5),
+        ),
+    )
+    std.prop.check(
+        prop_config(404201, 150),
+        gen,
+        fn(case: (u64, List[String], (String, String))) -> Result[(), String] nowait {
+            let (case_mask, words, (sep_ws, edge_ws)) = case
+            let mut raw_val = string.from(edge_ws)
+            let mut norm_val = string.new()
+            for i in 0u64 .. list.len(words) {
+                if i != 0 {
+                    string.push(mut raw_val, sep_ws)
+                    string.push(mut norm_val, " ")
+                }
+                string.push(mut raw_val, words[i])
+                string.push(mut norm_val, words[i])
+            }
+            string.push(mut raw_val, edge_ws)
+            let mixed_headers: List[
+                std.http_client.Header,
+            ] = [
+                field(flip_case("host", case_mask), "example.amazonaws.com"),
+                field(flip_case("x-amz-date", case_mask >> 4), "20150830T123600Z"),
+                field(flip_case("x-amz-meta-test", case_mask >> 12), raw_val),
+            ]
+            let clean_headers: List[
+                std.http_client.Header,
+            ] = [
+                field("host", "example.amazonaws.com"),
+                field("x-amz-date", "20150830T123600Z"),
+                field("x-amz-meta-test", norm_val),
+            ]
+            let mut out_mixed: Bytes = list.with_capacity(2048)
+            let mut out_clean: Bytes = list.with_capacity(2048)
+            if let Error(
+                _,
+            ) = aws_sigv4.canonical_request(
+                mut out_mixed,
+                "GET",
+                "/",
+                b"",
+                mixed_headers,
+                Tls,
+                None,
+            ) {
+                return Error("canonical_request rejected valid mixed-case/whitespace headers")
+            }
+            if let Error(
+                _,
+            ) = aws_sigv4.canonical_request(
+                mut out_clean,
+                "GET",
+                "/",
+                b"",
+                clean_headers,
+                Tls,
+                None,
+            ) {
+                return Error("canonical_request rejected normalized headers")
+            }
+            if out_mixed != out_clean {
+                return Error("header case folding or OWS collapsing differed from normalized form")
+            }
+            Ok(())
+        },
+    )
+}
+
+@test
+fn prop_utc_date_and_write_date_boundaries() -> Result[(), ()] {
+    // Explicit calendar, leap-year, epoch, and year-9999 boundary vectors.
+    let boundary_cases: List[
+        (u64, Bytes),
+    ] = [
+        (0, b"19700101T000000Z"),
+        (86399999, b"19700101T235959Z"),
+        (86400000, b"19700102T000000Z"),
+        (789 * DAY_MS_PROP, b"19720229T000000Z"),
+        (11016 * DAY_MS_PROP + 86399999, b"20000229T235959Z"),
+        (47540 * DAY_MS_PROP, b"21000228T000000Z"),
+        (47541 * DAY_MS_PROP, b"21000301T000000Z"),
+        (157113 * DAY_MS_PROP, b"24000229T000000Z"),
+        (MAX_VALID_DAY * DAY_MS_PROP, b"99991231T000000Z"),
+        (MAX_VALID_MS, b"99991231T235959Z"),
+    ]
+    for (ms, expected) in boundary_cases {
+        let mut out: Bytes = list.with_capacity(16)
+        result.unwrap(aws_sigv4.write_date(mut out, ms))
+        assert(out == expected)
+    }
+    // Capacity < 16 fails with NoSpace.
+    for cap in 0u64 .. 16 {
+        let mut tight: Bytes = list.with_capacity(cap)
+        let Error(NoSpace) = aws_sigv4.write_date(mut tight, 0) else {
+            fail("write_date did not return NoSpace for capacity < 16")
+        }
+    }
+    // First millisecond after 9999-12-31T23:59:59.999Z and u64::MAX return InvalidDate.
+    for bad_ms in [FIRST_INVALID_MS, 18446744073709551615u64] {
+        let mut out: Bytes = list.with_capacity(16)
+        let Error(InvalidDate) = aws_sigv4.write_date(mut out, bad_ms) else {
+            fail("write_date accepted timestamp past 9999-12-31")
+        }
+    }
+    // Property: all valid timestamps format to 16-byte ISO basic UTC stamps and preserve order.
+    let valid_pair = std.prop.pair(
+        std.prop.u64_in(0, MAX_VALID_MS),
+        std.prop.u64_in(0, MAX_VALID_MS),
+    )
+    std.prop.check(
+        prop_config(404301, 200),
+        valid_pair,
+        fn(case: (u64, u64)) -> Result[(), String] nowait {
+            let (ms1, ms2) = case
+            let mut a: Bytes = list.with_capacity(16)
+            let mut b: Bytes = list.with_capacity(16)
+            if let Error(_) = aws_sigv4.write_date(mut a, ms1) {
+                return Error("write_date failed on valid ms1")
+            }
+            if let Error(_) = aws_sigv4.write_date(mut b, ms2) {
+                return Error("write_date failed on valid ms2")
+            }
+            if list.len(a) != 16 || a[8] != b'T' || a[15] != b'Z' {
+                return Error("write_date format invariant violated")
+            }
+            for i in 0u64 .. 16 {
+                if i != 8 && i != 15 && !int.is_ascii_digit(a[i]) {
+                    return Error("non-digit in write_date output")
+                }
+            }
+            let cmp_sec = order.compare(ms1 / 1000, ms2 / 1000)
+            let cmp_str = list.compare_bytes(a, b)
+            if cmp_sec != cmp_str {
+                return Error("write_date output order disagreed with chronological second order")
+            }
+            Ok(())
+        },
+    )?
+    // Property: any timestamp past 9999-12-31T23:59:59.999Z returns InvalidDate.
+    std.prop.check(
+        prop_config(404302, 100),
+        std.prop.u64_in(FIRST_INVALID_MS, 18446744073709551615),
+        fn(ms: u64) -> Result[(), String] nowait {
+            let mut out: Bytes = list.with_capacity(16)
+            if let Error(InvalidDate) = aws_sigv4.write_date(mut out, ms) {
+                Ok(())
+            } else {
+                Error("out-of-range timestamp did not return InvalidDate")
+            }
+        },
+    )
+}
